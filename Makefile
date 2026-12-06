@@ -2,7 +2,7 @@ APP_NAME := Folio
 APP := build/$(APP_NAME).app
 DEST := /Applications/$(APP_NAME).app
 
-.PHONY: build run test app open install release clean ios-project ios-build ios-test ios-run
+.PHONY: build run test app open install release release-verify release-local clean ios-project ios-build ios-test ios-run
 
 build: ## Compile the SwiftPM target
 	swift build
@@ -52,8 +52,16 @@ ios-run: ios-build ## Build, install, and launch the iOS app in the simulator
 	xcrun simctl install "$(SIM)" build-ios/Build/Products/Debug-iphonesimulator/Folio.app
 	xcrun simctl launch "$(SIM)" com.sriramb.folio
 
-release: ## Build, sign, notarize, package, tag, and publish (make release VERSION=v0.1.0)
-	@APP_NAME="$(APP_NAME)" VERSION="$(VERSION)" ./scripts/release.sh
+BUMP ?= patch
+
+release: ## Release on GitHub Actions: next version (BUMP=minor|major, or VERSION=v1.2.3), cask bumped
+	@BUMP="$(BUMP)" VERSION="$(VERSION)" ./scripts/gh-release.sh
+
+release-verify: ## GitHub dry run: build, sign, notarize, package the next version; publish nothing
+	@VERIFY=1 BUMP="$(BUMP)" VERSION="$(VERSION)" ./scripts/gh-release.sh
+
+release-local: ## Fallback: the same release from this Mac (Developer ID + .env)
+	@APP_NAME="$(APP_NAME)" BUMP="$(BUMP)" VERSION="$(VERSION)" ./scripts/release.sh
 
 clean: ## Remove build artifacts
 	rm -rf .build build build-ios dist

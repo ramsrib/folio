@@ -2,7 +2,11 @@
 #
 # release.sh — build, sign, notarize, package, and publish a release to GitHub.
 #
-#   make release VERSION=v0.1.0
+#   make release-local BUMP=patch       # or minor/major: next version after the last tag
+#   make release-local VERSION=v0.1.0   # or exactly this one
+#
+# `make release` runs this same script on GitHub Actions (.github/workflows/release.yml,
+# RELEASE.md); this is the local fallback.
 #
 # Steps:
 #   1. Preflight: version is well-formed, unused, and follows the last tag; the
@@ -14,9 +18,14 @@
 #      the app by hand in System Settings → Privacy & Security.
 #   4. Package: a .zip (ditto) and a .dmg (create-dmg, else hdiutil).
 #   5. Tag and publish the GitHub release with both artifacts attached.
+#   6. Bump the Homebrew cask to the dmg GitHub serves (scripts/bump-cask.sh).
 #
-# Env knobs: VERSION (required, e.g. v0.1.0) · DRAFT=1 · FORCE_VERSION=1 ·
-#            SKIP_TESTS=1 · notarization creds from .env (see .env.example)
+# Env knobs: VERSION (e.g. v0.1.0) or BUMP (patch|minor|major) · DRAFT=1 ·
+#            FORCE_VERSION=1 · SKIP_TESTS=1 · VERIFY=1 (stop after packaging:
+#            no tag, no release, no cask) · REQUIRE_SIGNED=1 (fail instead of
+#            warn without Developer ID + notarization; CI sets it) · TAP (tap
+#            checkout, default ~/Projects/active/homebrew-tap) · notarization
+#            creds from .env (see .env.example) or the environment
 set -euo pipefail
 
 # An exported CDPATH makes `cd` echo its target, which would land in ROOT
@@ -32,32 +41,56 @@ if [[ -f "$ROOT/.env" ]]; then
   set -a; source "$ROOT/.env"; set +a
 fi
 
-APP_NAME="${APP_NAME:?set APP_NAME, e.g. APP_NAME=Folio}"
-VERSION="${VERSION:?set VERSION, e.g. VERSION=v0.1.0}"
+APP_NAME="${APP_NAME:?set APP_NAME (the Makefile and the release workflow do)}"
+VERSION="${VERSION:-}"
+BUMP="${BUMP:-}"
 APP="$ROOT/build/$APP_NAME.app"
 OUT="$ROOT/dist"
 ARCH="$(uname -m)"
 # Slug for filenames — the app name may contain a space ("Recall App").
 SLUG="${APP_NAME// /-}"
-ZIP="$OUT/$SLUG-$VERSION-$ARCH.zip"
-DMG="$OUT/$SLUG-$VERSION-$ARCH.dmg"
+TAP="${TAP:-$HOME/Projects/active/homebrew-tap}"
 
 command -v gh >/dev/null || { echo "error: gh CLI required" >&2; exit 1; }
 
 # 1. preflight ---------------------------------------------------------------
+git fetch --tags --quiet origin 2>/dev/null || true
+LAST_TAG="$(git tag -l 'v*' --sort=-v:refname | head -1)"
+
+# BUMP picks the version: the next patch/minor/major after the last tag. If
+# the last tag is published but the cask still points at an older version, a
+# previous release stopped short of the cask: finish that one instead.
+if [[ -z "$VERSION" ]]; then
+  [[ "$BUMP" =~ ^(patch|minor|major)$ ]] \
+    || { echo "error: set BUMP=patch|minor|major or VERSION=v1.2.3" >&2; exit 1; }
+  CASK_VERSION="$(./scripts/bump-cask.sh --current)"
+  if [[ -n "$LAST_TAG" && -z "${VERIFY:-}" && "$CASK_VERSION" != "${LAST_TAG#v}" ]] \
+    && [[ "$(gh release view "$LAST_TAG" --json isDraft --jq .isDraft 2>/dev/null)" == false ]]; then
+    echo "==> $LAST_TAG is published but the cask is at $CASK_VERSION: finishing $LAST_TAG"
+    ./scripts/bump-cask.sh "$LAST_TAG"
+    exit 0
+  fi
+  IFS=. read -r lm ln lp <<< "${LAST_TAG:-v0.0.0}"; lm="${lm#v}"
+  case "$BUMP" in
+    patch) VERSION="v$lm.$ln.$((lp + 1))" ;;
+    minor) VERSION="v$lm.$((ln + 1)).0" ;;
+    major) VERSION="v$((lm + 1)).0.0" ;;
+  esac
+fi
+ZIP="$OUT/$SLUG-$VERSION-$ARCH.zip"
+DMG="$OUT/$SLUG-$VERSION-$ARCH.dmg"
+
 # VERSION is typed by hand and a tag is the permanent record of what shipped.
 # Guard the two mistakes that record cannot recover from: reusing a version, and
 # silently skipping one.
 [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
   || { echo "error: VERSION must look like v1.2.3 (got '$VERSION')" >&2; exit 1; }
 
-git fetch --tags --quiet origin 2>/dev/null || true
 if git rev-parse "$VERSION" >/dev/null 2>&1 || gh release view "$VERSION" >/dev/null 2>&1; then
   echo "error: $VERSION already exists — releases are immutable; cut the next version" >&2
   exit 1
 fi
 
-LAST_TAG="$(git tag -l 'v*' --sort=-v:refname | head -1)"
 if [[ -n "$LAST_TAG" ]]; then
   IFS=. read -r lm ln lp <<< "${LAST_TAG#v}"
   EXPECTED=("v$lm.$ln.$((lp + 1))" "v$lm.$((ln + 1)).0" "v$((lm + 1)).0.0")
@@ -117,6 +150,8 @@ SIG_INFO="$(codesign -dvv "$APP" 2>&1 || true)"
 if grep -q 'Authority=Developer ID Application' <<<"$SIG_INFO"; then
   echo "    signed:  Developer ID"
 else
+  [[ -n "${REQUIRE_SIGNED:-}" ]] \
+    && { echo "error: not Developer ID–signed (REQUIRE_SIGNED=1)" >&2; exit 1; }
   echo "    WARNING: not Developer ID–signed — downloaders will hit Gatekeeper" >&2
 fi
 
@@ -149,6 +184,9 @@ if [[ -n "${NOTARY_HOW:-}" ]]; then
   rm -f "$OUT/notarize-upload.zip"
   xcrun stapler staple "$APP"
   spctl --assess -vv "$APP" 2>&1 | sed 's/^/      /'
+elif [[ -n "${REQUIRE_SIGNED:-}" ]]; then
+  echo "error: no notarization credentials (REQUIRE_SIGNED=1)" >&2
+  exit 1
 else
   echo "==> no notarization credentials (.env) — skipping notarization"
   echo "    (downloaders must approve the app in System Settings → Privacy & Security)"
@@ -187,6 +225,11 @@ fi
 echo "    $(du -h "$ZIP" | cut -f1)  $ZIP"
 echo "    $(du -h "$DMG" | cut -f1)  $DMG"
 
+if [[ -n "${VERIFY:-}" ]]; then
+  echo "✓ verified $APP_NAME $VERSION: built, signed, notarized, packaged; nothing tagged or published"
+  exit 0
+fi
+
 # 5. tag + release -----------------------------------------------------------
 echo "==> tagging $VERSION"
 git tag -a "$VERSION" -m "$APP_NAME $VERSION"
@@ -199,8 +242,12 @@ GH_ARGS=(release create "$VERSION" "$ZIP" "$DMG" "$OUT/SHA256SUMS"
 [[ -n "${DRAFT:-}" ]] && GH_ARGS+=(--draft)
 gh "${GH_ARGS[@]}"
 
-echo "✓ released $APP_NAME $VERSION"
-echo
-echo "  Not finished: bump the Homebrew cask now (RELEASE.md, After releasing)."
-echo "  Its version is ${VERSION#v}; its sha256 is the .dmg line of:"
-echo "    $OUT/SHA256SUMS"
+# 6. cask ----------------------------------------------------------------------
+if [[ -n "${DRAFT:-}" ]]; then
+  echo "✓ released $APP_NAME $VERSION as a draft"
+  echo "  Publish the draft, then: ./scripts/bump-cask.sh $VERSION"
+  exit 0
+fi
+./scripts/bump-cask.sh "$VERSION"
+
+echo "✓ released $APP_NAME $VERSION (cask bumped)"

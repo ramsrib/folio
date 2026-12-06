@@ -3,113 +3,108 @@
 Releases are Developer ID–signed, notarized by Apple, and published to
 [GitHub Releases](https://github.com/ramsrib/folio/releases) as a stapled
 `.dmg` and `.zip` (Apple Silicon), then installed via
-[Homebrew](https://github.com/ramsrib/homebrew-tap).
+[Homebrew](https://github.com/ramsrib/homebrew-tap) (`brew install --cask ramsrib/tap/folio`).
 
 ```sh
-make release VERSION=v0.1.0
+make release                  # next patch after the last tag, released and the cask bumped
+make release BUMP=minor       # or major
+make release VERSION=v1.2.3   # exactly this version
+make release-verify           # build, sign, notarize, package the next version; publish nothing
 ```
 
-That one command builds, signs, notarizes, staples, packages, tags, and
-publishes. Everything below is the setup it depends on — done once.
+That one command runs the release on GitHub Actions and follows it to the end:
+no version to type, nothing to edit, no signing key needed on the machine you
+run it from. It releases `origin/main`, so it refuses while you have commits
+that are not pushed. Without a checkout, `gh workflow run release -R
+ramsrib/folio` does the same (`-f bump=minor`, `-f version=v1.2.3`,
+`-f verify=true`); `gh run watch -R ramsrib/folio` follows it.
 
-**A release is not finished until the Homebrew cask is bumped** (see
-[After releasing](#after-releasing--update-homebrew)). Most people install
-through the tap, so a release the cask doesn't point at hasn't reached them.
-Whoever cuts the release, person or agent, bumps the cask in the same sitting,
-without stopping to ask.
+The preflight runs `swift test` and stops on a failure, so a red suite never
+reaches notarization (`SKIP_TESTS=1 make release-local` overrides it, from a
+Mac). **Run `make ios-test` by hand when the iOS app changed:** the release
+leaves it out, since it needs a booted simulator and a generated Xcode project,
+and a simulator that won't boot shouldn't block a macOS release.
 
-The preflight runs `swift test` itself and stops on a failure, so a red suite
-never reaches notarization. `SKIP_TESTS=1 make release VERSION=…` overrides it
-deliberately, the way `FORCE_VERSION=1` overrides the version check.
+## What a release does
 
-**Run `make ios-test` by hand when the iOS app changed.** The gate deliberately
-leaves it out: it needs a booted simulator and a generated Xcode project, and a
-simulator that won't boot shouldn't be able to block a macOS release.
+`.github/workflows/release.yml` runs `scripts/release.sh` on a GitHub-hosted Mac
+(the `xcode-27` runner, as temple and abra):
 
-## One-time setup
-
-**Tools**
-
-```sh
-brew install create-dmg   # the styled drag-to-install dmg (optional but nice)
-```
-
-The [GitHub CLI](https://cli.github.com) (`gh`, authenticated) is also required.
-
-**Signing.** A *Developer ID Application* certificate must be in the login
-keychain; `scripts/package-app.sh` finds it automatically, falling back to Apple
-Development and then ad-hoc. Verify with:
-
-```sh
-security find-identity -v -p codesigning
-```
-
-Without a Developer ID signature the release still builds, but downloaders hit
-Gatekeeper and must approve the app by hand — the script warns loudly when this
-is the case.
-
-**Notarization.** Copy `.env.example` to `.env` and fill in an App Store Connect
-key. `.env` is gitignored; never commit it.
-
-```sh
-cp .env.example .env
-```
-
-Get the issuer id and key from App Store Connect → Users and Access →
-Integrations → Keys. Notarization is skipped (with a warning) if `.env` is
-absent, so you can still cut an unsigned local build.
-
-## What `make release` does
-
-1. **Preflight.** Refuses to run unless `VERSION` looks like `v1.2.3`, is unused,
-   and follows the previous tag; unless the working tree is clean and pushed; and
-   unless `swift test` passes. A tag is the permanent record of what shipped — it
-   must name code others can actually fetch, and a release is immutable, so the
-   minute the suite costs here beats finding out after notarization, when the
-   only repair is burning a version number. `FORCE_VERSION=1` deliberately skips
-   a version; `SKIP_TESTS=1` releases over a red suite.
-2. **Build.** Clean release build of `Folio.app`, Developer ID–signed. The
-   script then asserts the built `CFBundleShortVersionString` equals the version
-   being released — a wrong version in About is invisible to us and permanent to
-   the user.
-3. **Notarize.** Submits the app, staples the ticket, and runs `spctl --assess`
-   so you see Gatekeeper's actual verdict before anything is published.
-4. **Package.** A `.zip` (ditto) and a `.dmg` (create-dmg, else hdiutil). The dmg
-   is notarized and stapled too — the ticket must be on the artifact people
-   actually download.
-5. **Publish.** Tags, pushes the tag, and creates the GitHub release with both
+1. **Version.** The next patch/minor/major after the last `v*` tag, or the exact
+   `VERSION`. A given `VERSION` must be unused and follow the last tag
+   (`FORCE_VERSION=1` to skip one deliberately, from a Mac).
+2. **Preflight.** The tree is clean and pushed: a tag must name code others can
+   fetch. `swift test` passes: a release is immutable, so the minute
+   the suite costs here beats finding out after notarization.
+3. **Build.** Clean release build of `Folio.app`, Developer ID–signed. The
+   script asserts the built `CFBundleShortVersionString` equals the version
+   being released: a wrong version in About is invisible to us and permanent
+   to the user.
+4. **Notarize.** Submits the app, staples the ticket, and runs `spctl --assess`
+   so the log shows Gatekeeper's verdict before anything is published. In CI
+   (`REQUIRE_SIGNED=1`) a missing Developer ID signature or notarization stops
+   the release; from a Mac without them it only warns.
+5. **Package.** A `.zip` (ditto) and a `.dmg` (create-dmg, else hdiutil). The
+   dmg is notarized and stapled too: the ticket must be on the artifact people
+   download. `make release-verify` stops here and keeps both as a run artifact
+   for 14 days (`gh run download <run-id>`).
+6. **Publish.** Tags, pushes the tag, and creates the GitHub release with both
    artifacts and `--generate-notes`.
+7. **Cask.** `scripts/bump-cask.sh` sets `Casks/folio.rb` in the tap to the
+   new version and the sha256 of the dmg GitHub serves (what brew downloads
+   and verifies), then commits `folio: bump cask to X.Y.Z` and pushes.
 
-`DRAFT=1 make release VERSION=v0.1.0` creates a draft release instead.
+**A run that fails partway.** Before step 6 nothing is published: fix it and
+run `make release` again. If the release is published but the cask was not
+bumped, `make release` notices (the last tag is published, the cask points
+elsewhere) and only bumps the cask; `scripts/bump-cask.sh vX.Y.Z` does it by
+hand. Releases are immutable: to fix a bad release, cut the next patch version.
 
-## After releasing — update Homebrew
+**Run `make release-verify`** after setting or renewing any secret, or after
+changing the workflow or `scripts/release.sh`.
 
-Part of every release, not a follow-up (see the top of this file). The cask in
-[`ramsrib/homebrew-tap`](https://github.com/ramsrib/homebrew-tap) pins a version
-and a sha256. Take both from the release output:
+## Releasing from GitHub: secrets
 
-```sh
-cat dist/SHA256SUMS
-```
+Set once from the Mac that holds the Developer ID key (done 2026-12-05 from
+mac-personal; the same certificate and notary key as abra and temple):
 
-Update `Casks/folio.rb` with the new `version` (no `v`: `0.5.1`) and the
-`sha256` of the `.dmg`. Before pushing, check that hash against the dmg GitHub
-actually serves, since that is what `brew` will download and verify:
+| Secret | Value |
+|---|---|
+| `DEVELOPER_ID_P12` | the Developer ID Application identity (cert + private key) only, as `.p12`, base64 |
+| `DEVELOPER_ID_P12_PASSWORD` | the `.p12`'s password |
+| `NOTARY_KEY_P8` | the App Store Connect API key (`AuthKey_<id>.p8`) |
+| `NOTARY_KEY_ID` / `NOTARY_ISSUER` | its Key ID / Issuer ID |
+| `TAP_DEPLOY_KEY` | private half of the write deploy key "folio-release cask bump (CI)" on `ramsrib/homebrew-tap` |
 
-```sh
-curl -sL https://github.com/ramsrib/folio/releases/download/v0.5.1/Folio-v0.5.1-arm64.dmg | shasum -a 256
-```
+The workflow refuses to run, before building, until all six are set.
 
-Commit to the tap's `main` as `folio: bump cask to 0.5.1` and push. Verify:
+**The Developer ID certificate expires 2027-02-01.** After renewing it,
+re-export and re-set the two `DEVELOPER_ID_P12*` secrets here and in every
+other repo that releases with it (abra, temple, tarp), then run a verify. The
+export and the commands for the rest are in abra's `NOTES.md`, "Releasing from
+GitHub: secrets". The keychain export holds every identity; keep only the
+Developer ID one and re-pack it with `openssl pkcs12 -export -legacy`, which
+`security import` on the runner accepts.
 
-```sh
-brew update && brew info --cask ramsrib/tap/folio   # shows the new version
-```
+## Releasing from a Mac
 
-A `DRAFT=1` release has no public download yet: bump the cask when the draft is
-published, not before.
+`make release-local` (same `BUMP` / `VERSION`) runs the same
+`scripts/release.sh` here, cask bump included: the fallback when GitHub Actions
+is not an option. It needs:
+
+- a *Developer ID Application* certificate in the login keychain
+  (`security find-identity -v -p codesigning`); `scripts/package-app.sh` finds
+  it, falling back to Apple Development and then ad-hoc, with a warning;
+- an App Store Connect key in `.env` (`cp .env.example .env`; gitignored);
+  without it notarization is skipped with a warning;
+- `brew install create-dmg` for the styled dmg (else a plain one);
+- `gh`, authenticated, and a clean checkout of `ramsrib/homebrew-tap` at
+  `~/Projects/active/homebrew-tap` (or `TAP=`).
+
+`DRAFT=1 make release-local` creates a draft release and leaves the cask alone:
+publish the draft, then `scripts/bump-cask.sh vX.Y.Z`.
 
 ## Versioning
 
-Semantic versioning, `v`-prefixed. Releases are immutable: to fix a bad release,
-cut the next patch version.
+Semantic versioning, `v`-prefixed tags. The version lives only in the tag:
+`scripts/package-app.sh` writes it into the app's Info.plist at build time.
