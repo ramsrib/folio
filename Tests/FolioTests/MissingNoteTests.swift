@@ -22,8 +22,8 @@ struct MissingNoteTests {
     /// so tests don't inherit each other's session — or the developer's real one.
     static func vault() -> URL {
         _ = NSApplication.shared
-        for key in ["folio.recentVaults", "folio.openVaults", "folio.vaultPath",
-                    "folio.tabsByVault", "folio.activeByVault", "folio.recentsByVault"] {
+        for key in [FolioDefaults.recentVaults.key, FolioDefaults.openVaults.key, FolioDefaults.vaultPath.key,
+                    FolioDefaults.tabsByVault.key, FolioDefaults.activeByVault.key, FolioDefaults.recentsByVault.key] {
             UserDefaults.standard.removeObject(forKey: key)
         }
         let root = URL(fileURLWithPath: NSTemporaryDirectory())
@@ -216,11 +216,11 @@ struct MissingNoteTests {
     /// has to carry across — otherwise a note renamed in Folio and *then* deleted
     /// outside it shows "File not found" despite Folio having read its text.
     @Test("A rename carries the note's cached text to its new URL")
-    func renameCarriesTheCachedText() {
+    func renameCarriesTheCachedText() async {
         let (store, a, b) = Self.storeWithBothTabs()
         store.select(a)
         store.select(b)                        // a.md's text is now only in the cache
-        store.rename(a, to: "c")
+        await store.rename(a, to: "c").value
         let c = store.openTabs.first { $0.lastPathComponent == "c.md" }!
         Self.deleteOutsideFolio(c, store)
 
@@ -286,7 +286,7 @@ struct MissingNoteTests {
         store.content += "\nunsaved when the rename happened"
         store.contentEdited()                        // debounce running
 
-        store.rename(a, to: "c")
+        await store.rename(a, to: "c").value
         try await Task.sleep(for: .milliseconds(900))
 
         let c = a.deletingLastPathComponent().appendingPathComponent("c.md")

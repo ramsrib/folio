@@ -3,10 +3,16 @@ import Foundation
 /// A note that links *to* the current note (an inbound link), with a snippet of
 /// the line it appears on.
 struct Backlink: Identifiable, Hashable {
+    struct ID: Hashable {
+        let source: URL
+        let occurrence: Int
+    }
+
     let source: URL
     let sourceName: String
     let context: String
-    var id: String { source.path + "|" + context }
+    let occurrence: Int
+    var id: ID { ID(source: source, occurrence: occurrence) }
 }
 
 /// A heading in the current note, for the outline panel.

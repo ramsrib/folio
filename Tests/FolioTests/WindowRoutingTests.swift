@@ -61,9 +61,9 @@ struct WindowRoutingTests {
     /// other's state — or the developer's real one.
     static func vault(_ notes: [String], recents: [URL] = []) -> URL {
         makeApp()
-        for key in ["folio.recentVaults", "folio.openVaults", "folio.vaultPath",
-                    "folio.tabsByVault", "folio.activeByVault", "folio.recentsByVault",
-                    "folio.didMigrateSingleVault"] {
+        for key in [FolioDefaults.recentVaults.key, FolioDefaults.openVaults.key, FolioDefaults.vaultPath.key,
+                    FolioDefaults.tabsByVault.key, FolioDefaults.activeByVault.key, FolioDefaults.recentsByVault.key,
+                    FolioDefaults.didMigrateSingleVault.key] {
             UserDefaults.standard.removeObject(forKey: key)
         }
         let root = URL(fileURLWithPath: NSTemporaryDirectory())
@@ -74,7 +74,7 @@ struct WindowRoutingTests {
                 at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try! "# \(note)".write(to: file, atomically: true, encoding: .utf8)
         }
-        UserDefaults.standard.set(recents.map(\.path), forKey: "folio.recentVaults")
+        UserDefaults.standard.set(recents.map(\.path), forKey: FolioDefaults.recentVaults.key)
         return root.resolvingSymlinksInPath()
     }
 
@@ -136,7 +136,7 @@ struct WindowRoutingTests {
         let root = Self.vault(["sub/a.md"])            // recents deliberately empty
         let w = Windows()
         w.materialize()                                // born knowing no vaults
-        UserDefaults.standard.set([root.path], forKey: "folio.recentVaults")
+        UserDefaults.standard.set([root.path], forKey: FolioDefaults.recentVaults.key)
 
         w.coordinator.handleExternal([Self.cliLink(root.appendingPathComponent("sub/a.md"))])
 

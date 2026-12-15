@@ -41,10 +41,11 @@ final class ContentSearchModel: ObservableObject {
     private var generation = 0
     private var debounce: Task<Void, Never>?
 
-    /// Drop cached text (e.g. if the vault is reloaded). mtime-keying already makes
-    /// this optional — changed files re-read themselves — but it's here for callers
-    /// that want a hard reset.
-    func invalidateCache() { cache = [:] }
+    private let readText: @Sendable (URL) -> String?
+
+    init(readText: @escaping @Sendable (URL) -> String? = { try? String(contentsOf: $0, encoding: .utf8) }) {
+        self.readText = readText
+    }
 
     /// Stop any pending or in-flight scan (the palette calls this on dismiss so a
     /// full-vault read doesn't keep running behind a closed window).
@@ -54,31 +55,37 @@ final class ContentSearchModel: ObservableObject {
         isSearching = false
     }
 
-    func search(_ query: String, files: [MarkdownFile]) {
-        debounce?.cancel()
+    @discardableResult
+    func search(_ query: String, files: [MarkdownFile]) -> Task<Void, Never>? {
+        let previous = debounce
+        previous?.cancel()
         guard !query.isEmpty else {
             generation &+= 1               // cancel any in-flight apply
             results = []; totalMatches = 0; totalFiles = 0; capped = false; isSearching = false
-            return
+            return nil
         }
         isSearching = true
         generation &+= 1
         let gen = generation
-        let snapshot = cache               // value snapshot handed to the background pass
-        debounce = Task { [weak self] in
+        let reader = readText
+        let task = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(150))
-            if Task.isCancelled { return }
-            // `scan` is nonisolated async, so this hop runs the file reads + matching
-            // off the main actor; control returns here on the main actor.
-            let outcome = await Self.scan(query: query, files: files, cache: snapshot)
-            guard let self, !Task.isCancelled, gen == self.generation else { return }
+            // Let a cancelled scan hand back the text it already read before
+            // taking the next snapshot. Cancelled debounces keep this ordering too.
+            await previous?.value
+            guard !Task.isCancelled, let snapshot = self?.cache else { return }
+            let outcome = await Self.scan(query: query, files: files, cache: snapshot, readText: reader)
+            guard let self else { return }
             self.cache = outcome.cache
+            guard !Task.isCancelled, gen == self.generation else { return }
             self.results = outcome.results
             self.totalMatches = outcome.totalMatches
             self.totalFiles = outcome.totalFiles
             self.capped = outcome.capped
             self.isSearching = false
         }
+        debounce = task
+        return task
     }
 
     // MARK: - Off-main scan (pure over its inputs)
@@ -106,7 +113,8 @@ final class ContentSearchModel: ObservableObject {
     }
 
     private nonisolated static func scan(
-        query: String, files: [MarkdownFile], cache: [URL: (mtime: Date, text: String)]
+        query: String, files: [MarkdownFile], cache: [URL: (mtime: Date, text: String)],
+        readText: @Sendable (URL) -> String?
     ) async -> Outcome {
         var cache = cache
         var matched: [FileResult] = []
@@ -125,9 +133,10 @@ final class ContentSearchModel: ObservableObject {
             if let c = cache[f.url], c.mtime == mtime {
                 text = c.text
             } else {
-                text = (try? String(contentsOf: f.url, encoding: .utf8)) ?? ""
+                text = readText(f.url) ?? ""
                 cache[f.url] = (mtime, text)
             }
+            if Task.isCancelled { break }
             let (count, snippets) = matches(in: text, terms: terms, cap: snippetCap)
             guard count > 0 else { continue }
             totalMatches += count
@@ -139,6 +148,9 @@ final class ContentSearchModel: ObservableObject {
         let present = Set(files.map(\.url))
         cache = cache.filter { present.contains($0.key) }
 
+        if Task.isCancelled {
+            return Outcome(results: [], cache: cache, totalMatches: 0, totalFiles: 0, capped: false)
+        }
         matched.sort {
             $0.matchCount != $1.matchCount ? $0.matchCount > $1.matchCount
                 : $0.file.name.localizedStandardCompare($1.file.name) == .orderedAscending
@@ -153,7 +165,7 @@ final class ContentSearchModel: ObservableObject {
     /// lines, preferring lines where several distinct terms co-occur; every term
     /// hit in a chosen line is recorded for bolding, and each snippet carries a
     /// (term, occurrence-in-file) jump target for the find bar.
-    private nonisolated static func matches(in text: String, terms: [String], cap: Int) -> (Int, [Snippet]) {
+    nonisolated static func matches(in text: String, terms: [String], cap: Int) -> (Int, [Snippet]) {
         guard !terms.isEmpty else { return (0, []) }
 
         // Cheap AND gate + total count first — most files fail on some term and

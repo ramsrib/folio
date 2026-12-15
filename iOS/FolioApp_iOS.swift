@@ -40,7 +40,8 @@ enum TestLaunch {
         #if DEBUG
         let args = ProcessInfo.processInfo.arguments
         guard args.contains("--ui-testing") else { return nil }
-        for key in ["folio.vaultBookmark", "folio.vaultPath", "folio.openVaults", "folio.recentVaults"] {
+        FolioDefaults.migrate()
+        for key in [FolioDefaults.vaultBookmark.key, FolioDefaults.vaultPath.key, FolioDefaults.openVaults.key, FolioDefaults.recentVaults.key] {
             UserDefaults.standard.removeObject(forKey: key)
         }
         guard let i = args.firstIndex(of: "--vault"), i + 1 < args.count else { return nil }

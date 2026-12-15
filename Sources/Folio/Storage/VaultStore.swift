@@ -49,22 +49,28 @@ final class VaultStore: ObservableObject {
 
     var allNoteNames: [String] { files.map(\.name) }
 
-    private let vaultPathKey = "folio.vaultPath"
-    private let bookmarkKey = "folio.vaultBookmark"   // iOS: security-scoped bookmark
-    private let tabsKey = "folio.tabsByVault"      // [vaultPath: [filePath]]
-    private let activeKey = "folio.activeByVault"  // [vaultPath: filePath]
-    private let recentKey = "folio.recentVaults"   // [vaultPath]
-    private let recentFilesKey = "folio.recentsByVault"  // [vaultPath: [filePath]]
     /// Static so the router can ask the same question before a store exists
     /// (`VaultResolver.fileTarget`) — one definition of "a note Folio can open".
-    static let mdExtensions: Set<String> = ["md", "markdown", "mdown", "mkd"]
+    nonisolated private static let defaultMarkdownExtension = "md"
+    nonisolated static let mdExtensions: Set<String> = [defaultMarkdownExtension, "markdown", "mdown", "mkd"]
+    nonisolated private static let preferredMarkdownExtensions =
+        [defaultMarkdownExtension] + mdExtensions.subtracting([defaultMarkdownExtension]).sorted()
+
+    nonisolated private static func markdownExtension(of path: String) -> String? {
+        let ext = (path as NSString).pathExtension
+        return mdExtensions.contains(ext.lowercased()) ? ext : nil
+    }
     /// Dependency/build directories never worth scanning (so pointing a vault at a
     /// code project doesn't crawl node_modules and index package READMEs). Hidden
     /// dirs (.git, .build, .next, .venv, …) are already skipped via skipsHiddenFiles.
-    private let ignoredDirs: Set<String> = [
+    private static let ignoredDirs: Set<String> = [
         "node_modules", "vendor", "Pods", "bower_components", "__pycache__",
         "venv", "build", "dist", "out", "target", "DerivedData", "coverage",
     ]
+    private static func skipsEntry(_ name: String, isDirectory: Bool) -> Bool {
+        name.hasPrefix(".") || (isDirectory && ignoredDirs.contains(name))
+    }
+
     private var loadedURL: URL?
     private var diskContent = ""
     private var diskBytes = Data()   // exact bytes last read or written, including a BOM
@@ -132,8 +138,8 @@ final class VaultStore: ObservableObject {
     ///   last open" — the launch case, and what a plain ⌘N gets.
     init(vault: URL? = nil) {
         requestedVault = vault
-        recentVaults = (UserDefaults.standard.array(forKey: recentKey) as? [String] ?? [])
-            .map { URL(fileURLWithPath: $0) }
+        FolioDefaults.migrate()
+        recentVaults = VaultResolver.recentVaultURLs
     }
 
     #if canImport(UIKit) && !targetEnvironment(macCatalyst)
@@ -186,17 +192,17 @@ final class VaultStore: ObservableObject {
         if let previous { VaultSession.closed(VaultRef(previous)) }
         vaultURL = url
         VaultSession.opened(VaultRef(url))
-        UserDefaults.standard.set(url.path, forKey: vaultPathKey)
+        UserDefaults.standard.set(url.path, forKey: FolioDefaults.vaultPath.key)
         #if canImport(UIKit) && !targetEnvironment(macCatalyst)
         // iOS: persist a security-scoped bookmark so we can reopen the (often
         // iCloud Drive) folder across launches without re-prompting.
         if persistBookmark {
             do {
                 let data = try (scopedVaultURL ?? url).bookmarkData()
-                UserDefaults.standard.set(data, forKey: bookmarkKey)
+                UserDefaults.standard.set(data, forKey: FolioDefaults.vaultBookmark.key)
             } catch {
                 if let previous, previous.path != url.path {
-                    UserDefaults.standard.removeObject(forKey: bookmarkKey)
+                    UserDefaults.standard.removeObject(forKey: FolioDefaults.vaultBookmark.key)
                 }
                 reportFileOperation("Folio couldn’t remember the vault “\(url.lastPathComponent)”.", at: url, error: error)
             }
@@ -218,23 +224,23 @@ final class VaultStore: ObservableObject {
         recentVaults.removeAll { $0.path == url.path }
         recentVaults.insert(url, at: 0)
         recentVaults = Array(recentVaults.prefix(10)).filter { FileManager.default.fileExists(atPath: $0.path) }
-        UserDefaults.standard.set(recentVaults.map(\.path), forKey: recentKey)
+        UserDefaults.standard.set(recentVaults.map(\.path), forKey: FolioDefaults.recentVaults.key)
     }
 
     func clearRecentVaults() {
         recentVaults = []
-        UserDefaults.standard.removeObject(forKey: recentKey)
+        UserDefaults.standard.removeObject(forKey: FolioDefaults.recentVaults.key)
     }
 
     private func restoreVault() {
         #if canImport(UIKit) && !targetEnvironment(macCatalyst)
         // iOS: resolve the security-scoped bookmark and begin access before reading.
-        guard let data = UserDefaults.standard.data(forKey: bookmarkKey) else { return }
+        guard let data = UserDefaults.standard.data(forKey: FolioDefaults.vaultBookmark.key) else { return }
         var stale = false
         guard let url = try? URL(resolvingBookmarkData: data, bookmarkDataIsStale: &stale) else { return }
         setVault(url, persistBookmark: stale)
         #else
-        guard let path = UserDefaults.standard.string(forKey: vaultPathKey) else { return }
+        guard let path = UserDefaults.standard.string(forKey: FolioDefaults.vaultPath.key) else { return }
         let url = URL(fileURLWithPath: path, isDirectory: true)
         guard FileManager.default.fileExists(atPath: url.path) else { return }
         vaultURL = url
@@ -251,37 +257,63 @@ final class VaultStore: ObservableObject {
     /// Restore the tabs + active note saved for this vault.
     private func restoreSession() {
         guard let root = vaultURL else { return }
+        let key = VaultRef(root).path
         let byPath = Dictionary(files.map { ($0.id.path, $0.id) }, uniquingKeysWith: { a, _ in a })
-        let savedTabs = (UserDefaults.standard.dictionary(forKey: tabsKey) as? [String: [String]])?[root.path] ?? []
-        openTabs = savedTabs.compactMap { byPath[$0] }
-        // Restore recency (drop entries whose file no longer exists) so the quick
-        // switcher's empty-state list survives relaunches.
-        let savedRecents = (UserDefaults.standard.dictionary(forKey: recentFilesKey) as? [String: [String]])?[root.path] ?? []
-        recentFiles = savedRecents.compactMap { byPath[$0] }
-        let activePath = (UserDefaults.standard.dictionary(forKey: activeKey) as? [String: String])?[root.path]
-        if let activePath, let active = byPath[activePath] {
+        var resolvedPaths: [String: URL]?
+        func indexedURL(_ path: String) -> URL? {
+            if let url = byPath[path] { return url }
+            // Old sessions can also spell the note paths through the vault alias.
+            if resolvedPaths == nil {
+                resolvedPaths = Dictionary(files.map { (VaultRef($0.id).path, $0.id) },
+                                           uniquingKeysWith: { a, _ in a })
+            }
+            return VaultRef(path: path).flatMap { resolvedPaths?[$0.path] }
+        }
+
+        let savedTabs: [String] = restoreSessionValue(.tabsByVault, root: root, key: key) ?? []
+        openTabs = savedTabs.compactMap(indexedURL)
+        // Drop entries whose files no longer exist, as with restored tabs.
+        let savedRecents: [String] = restoreSessionValue(.recentsByVault, root: root, key: key) ?? []
+        recentFiles = savedRecents.compactMap(indexedURL)
+        let activePath: String? = restoreSessionValue(.activeByVault, root: root, key: key)
+        if let active = activePath.flatMap(indexedURL) {
             select(active)
         } else if let first = openTabs.first {
             select(first)
         }
     }
 
+    private func restoreSessionValue<Value>(_ setting: FolioDefaults, root: URL, key: String) -> Value? {
+        let defaults = UserDefaults.standard
+        var values = defaults.dictionary(forKey: setting.key) as? [String: Value] ?? [:]
+        if let value = values[key] { return value }
+        // A relaunch can arrive via the real path even if it saved via a symlink.
+        let legacyKey = values[root.path] != nil ? root.path : values.keys.sorted().first {
+            VaultRef(path: $0)?.path == key
+        }
+        guard let legacyKey, let value = values.removeValue(forKey: legacyKey) else { return nil }
+        values[key] = value
+        defaults.set(values, forKey: setting.key)
+        return value
+    }
+
     private func persistSession() {
         pruneContentCache()
         guard let root = vaultURL else { return }
-        var tabs = UserDefaults.standard.dictionary(forKey: tabsKey) as? [String: [String]] ?? [:]
-        tabs[root.path] = openTabs.map(\.path)
-        UserDefaults.standard.set(tabs, forKey: tabsKey)
-        var active = UserDefaults.standard.dictionary(forKey: activeKey) as? [String: String] ?? [:]
-        active[root.path] = selection?.path
-        UserDefaults.standard.set(active, forKey: activeKey)
+        let key = VaultRef(root).path
+        var tabs = UserDefaults.standard.dictionary(forKey: FolioDefaults.tabsByVault.key) as? [String: [String]] ?? [:]
+        tabs[key] = openTabs.map(\.path)
+        UserDefaults.standard.set(tabs, forKey: FolioDefaults.tabsByVault.key)
+        var active = UserDefaults.standard.dictionary(forKey: FolioDefaults.activeByVault.key) as? [String: String] ?? [:]
+        active[key] = selection?.path
+        UserDefaults.standard.set(active, forKey: FolioDefaults.activeByVault.key)
     }
 
     private func persistRecents() {
         guard let root = vaultURL else { return }
-        var all = UserDefaults.standard.dictionary(forKey: recentFilesKey) as? [String: [String]] ?? [:]
-        all[root.path] = recentFiles.map(\.path)
-        UserDefaults.standard.set(all, forKey: recentFilesKey)
+        var all = UserDefaults.standard.dictionary(forKey: FolioDefaults.recentsByVault.key) as? [String: [String]] ?? [:]
+        all[VaultRef(root).path] = recentFiles.map(\.path)
+        UserDefaults.standard.set(all, forKey: FolioDefaults.recentsByVault.key)
     }
 
     /// Close a tab; if it was active, activate a neighbor (or clear if last).
@@ -373,8 +405,10 @@ final class VaultStore: ObservableObject {
 
     private func startWatching() {
         watcher = nil
+        refreshDebounce?.cancel()
+        pendingEvents.removeAll()
         guard let root = vaultURL else { return }
-        watcher = VaultWatcher(path: root.path) { [weak self] in self?.enqueueWatcherEvents($0) }
+        watcher = VaultWatcher(path: VaultRef(root).path) { [weak self] in self?.enqueueWatcherEvents($0) }
     }
 
     /// Watcher events arrive in bursts (git pull, an agent writing a batch of
@@ -390,14 +424,14 @@ final class VaultStore: ObservableObject {
         refreshDebounce?.cancel()
         refreshDebounce = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(400))
-            if Task.isCancelled { return }
-            self?.drainWatcherEvents()
+            guard let self, !Task.isCancelled else { return }
+            let events = self.pendingEvents
+            self.pendingEvents.removeAll()
+            self.drainWatcherEvents(events)
         }
     }
 
-    private func drainWatcherEvents() {
-        let events = pendingEvents
-        pendingEvents = []
+    func drainWatcherEvents(_ events: [VaultEvent]) {
         guard !events.isEmpty else { return }
 
         switch classify(events) {
@@ -427,17 +461,30 @@ final class VaultStore: ObservableObject {
     /// (creates, deletes, and the rename half we can't pair) — falls back to a
     /// full rescan. Content-only changes to known notes are patched in place.
     private func classify(_ events: [VaultEvent]) -> WatcherAction {
+        guard let root = vaultURL else { return .nothing }
+        let resolvedRoot = VaultRef(root)
+        let prefixLength = resolvedRoot.path.hasSuffix("/") ? resolvedRoot.path.count : resolvedRoot.path.count + 1
         var changed: Set<URL> = []
-        let known = Set(files.map(\.id.path))
-        for e in events {
-            if e.isStructural { return .fullRescan("structural change") }
-            guard e.isFile else { return .fullRescan("non-file event") }
-            let url = URL(fileURLWithPath: e.path)
-            // Non-note files (attachments, .tmp) don't participate in the tree
-            // or the index — ignore them entirely.
-            guard Self.mdExtensions.contains(url.pathExtension.lowercased()) else { continue }
-            let exists = FileManager.default.fileExists(atPath: e.path)
-            if !known.contains(url.path) { return .fullRescan(exists ? "new note" : "unknown note event") }
+        let known = Dictionary(files.map { ($0.relativePath, $0.id) }, uniquingKeysWith: { a, _ in a })
+        for event in events {
+            if event.requiresRescan { return .fullRescan("watcher overflow or root change") }
+            let path = URL(fileURLWithPath: event.path).standardizedFileURL.path
+            if path == resolvedRoot.path { return .fullRescan("vault root change") }
+            guard resolvedRoot.contains(path) else { continue }
+            let relative = String(path.dropFirst(prefixLength))
+            let components = relative.split(separator: "/")
+            if components.dropLast().contains(where: { Self.skipsEntry(String($0), isDirectory: true) })
+                || components.last.map({ Self.skipsEntry(String($0), isDirectory: event.isDirectory) }) == true {
+                continue
+            }
+            if event.isDirectory { return .fullRescan("directory change") }
+            guard event.isFile else { return .fullRescan("non-file event") }
+            // Non-note files are absent from both the tree and the index.
+            guard Self.mdExtensions.contains((relative as NSString).pathExtension.lowercased()) else { continue }
+            let exists = FileManager.default.fileExists(atPath: path)
+            guard let url = known[relative] else {
+                return .fullRescan(exists ? "new note" : "unknown note event")
+            }
             if !exists { return .fullRescan("note removed or renamed away") }
             changed.insert(url)
         }
@@ -452,7 +499,8 @@ final class VaultStore: ObservableObject {
     /// note's *name* can't have changed (renames classify as structural), so
     /// `noteByName` and the tree are untouched.
     private func reindexNote(_ url: URL) {
-        let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey])
+        // The indexed URL can still carry resource values from the previous read.
+        let mtime = (try? URL(fileURLWithPath: url.path).resourceValues(forKeys: [.contentModificationDateKey])
             .contentModificationDate) ?? .distantPast
         if let cached = linkCache[url], cached.mtime == mtime {
             if url == selection { reconcileOpenNote() }
@@ -466,9 +514,10 @@ final class VaultStore: ObservableObject {
             let kept = links.filter { $0.source != url }
             if kept.count != links.count { backlinkMap[target] = kept }
         }
-        for ref in info.refs where resolve(ref.inner) != nil {
-            backlinkMap[resolve(ref.inner)!, default: []].append(
-                Backlink(source: url, sourceName: name, context: ref.context))
+        for (occurrence, ref) in info.refs.enumerated() {
+            guard let dest = resolve(ref.inner) else { continue }
+            backlinkMap[dest, default: []].append(
+                Backlink(source: url, sourceName: name, context: ref.context, occurrence: occurrence))
         }
 
         var tags = tagsIndex
@@ -649,15 +698,19 @@ final class VaultStore: ObservableObject {
 
     private func buildTree(_ dir: URL, root: URL, flat: inout [MarkdownFile]) -> [VaultNode] {
         let fm = FileManager.default
+        // Foundation won't enumerate a symlink itself. Keep the vault's original
+        // path in the index after listing the root through its resolved path.
+        let listingURL = dir == root ? dir.resolvingSymlinksInPath() : dir
         guard let entries = try? fm.contentsOfDirectory(
-            at: dir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])
+            at: listingURL, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])
         else { return [] }
 
         var nodes: [VaultNode] = []
-        for url in entries {
-            let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+        for entry in entries {
+            let isDir = (try? entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            let url = dir.appendingPathComponent(entry.lastPathComponent, isDirectory: isDir)
+            if Self.skipsEntry(url.lastPathComponent, isDirectory: isDir) { continue }
             if isDir {
-                if ignoredDirs.contains(url.lastPathComponent) { continue }   // skip node_modules etc.
                 let children = buildTree(url, root: root, flat: &flat)
                 if !children.isEmpty {
                     nodes.append(VaultNode(id: url, name: url.lastPathComponent,
@@ -693,10 +746,10 @@ final class VaultStore: ObservableObject {
                 info = extractInfo(f.url)
                 linkCache[f.url] = (mtime, info.refs, info.tags)
             }
-            for ref in info.refs where resolve(ref.inner) != nil {
-                let dest = resolve(ref.inner)!
+            for (occurrence, ref) in info.refs.enumerated() {
+                guard let dest = resolve(ref.inner) else { continue }
                 backlinkMap[dest, default: []].append(
-                    Backlink(source: f.url, sourceName: f.name, context: ref.context))
+                    Backlink(source: f.url, sourceName: f.name, context: ref.context, occurrence: occurrence))
             }
             for tag in info.tags { tags[tag, default: []].append(f.url) }
         }
@@ -732,16 +785,34 @@ final class VaultStore: ObservableObject {
 
     /// Resolve a wikilink target (basename, path, or with alias/heading) to a file.
     func resolve(_ target: String) -> URL? {
-        let base = normalizeTarget(target)
+        Self.resolve(normalized: normalizeTarget(target), root: vaultURL, noteByName: noteByName)
+    }
+
+    nonisolated private static func resolve(normalized base: String, root: URL?,
+                                            noteByName: [String: [URL]]) -> URL? {
         guard !base.isEmpty else { return nil }
-        if base.contains("/"), let root = vaultURL {
-            let path = base.hasSuffix(".md") ? base : base + ".md"
-            let candidate = root.appendingPathComponent(path)
-            if FileManager.default.fileExists(atPath: candidate.path) { return candidate }
+        let ext = markdownExtension(of: base)
+        if let path = wikiPath(base, root: root) { return path }
+        let name = (base as NSString).lastPathComponent
+        let key = ext == nil ? name : (name as NSString).deletingPathExtension
+        let matches = noteByName[key.lowercased()] ?? []
+        if let ext {
+            return matches.first { $0.pathExtension.lowercased() == ext.lowercased() }
         }
-        let key = ((base as NSString).lastPathComponent as NSString)
-            .deletingPathExtension.lowercased()
-        return noteByName[key]?.first
+        return matches.first
+    }
+
+    nonisolated private static func wikiPath(_ base: String, root: URL?) -> URL? {
+        guard base.contains("/"), let root else { return nil }
+        let paths = markdownExtension(of: base) == nil
+            ? preferredMarkdownExtensions.map { base + "." + $0 } : [base]
+        for path in paths {
+            let candidate = root.appendingPathComponent(path).standardizedFileURL
+            var isDirectory: ObjCBool = false
+            if FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDirectory),
+               !isDirectory.boolValue { return candidate }
+        }
+        return nil
     }
 
     // MARK: - Open / edit / save
@@ -876,12 +947,14 @@ final class VaultStore: ObservableObject {
     /// Open a wikilink target — navigate if it resolves, else create the note.
     /// `inNewTab` carries a ⌘-click through from the click site.
     func openWikilink(_ target: String, inNewTab: Bool = false) {
-        if let dest = resolve(target) { select(dest, inNewTab: inNewTab); return }
+        if let dest = resolve(target) { _ = selectResolved(dest, inNewTab: inNewTab); return }
         guard let root = vaultURL else { return }
         let base = normalizeTarget(target)
         guard !base.isEmpty else { return }
         let dir = selection?.deletingLastPathComponent() ?? root
-        let fileName = ((base.hasSuffix(".md") ? base : base + ".md") as NSString).lastPathComponent
+        let name = (base as NSString).lastPathComponent
+        let fileName = Self.markdownExtension(of: name) == nil
+            ? name + "." + Self.defaultMarkdownExtension : name
         let url = dir.appendingPathComponent(fileName)
         if !FileManager.default.fileExists(atPath: url.path) {
             try? "# \(base)\n".write(to: url, atomically: true, encoding: .utf8)
@@ -964,19 +1037,15 @@ final class VaultStore: ObservableObject {
         // (e.g. ~/Projects/vapi/dev → vapi-ops) must still claim a file addressed
         // by its real path, and vice versa — otherwise we'd fall through to tier 3
         // and open a duplicate vault for the same folder.
-        let resolved = url.resolvingSymlinksInPath().path
+        let resolved = VaultRef(url).path
 
         // 1. Already inside the current vault → just select it.
-        if let root = vaultURL,
-           resolved.hasPrefix(root.standardizedFileURL.resolvingSymlinksInPath().path + "/") {
+        if let root = vaultURL, VaultRef(root).contains(resolved) {
             if !selectResolved(url) { beep() }
             return
         }
-        // 2. Inside a recent vault (deepest matching prefix wins, so a nested vault
-        //    beats its parent) → switch to that vault, then select.
-        if let host = recentVaults
-            .filter({ resolved.hasPrefix($0.standardizedFileURL.resolvingSymlinksInPath().path + "/") })
-            .max(by: { $0.standardizedFileURL.path.count < $1.standardizedFileURL.path.count }) {
+        // 2. Inside a recent vault → switch to the deepest match, then select.
+        if let host = VaultResolver.deepestVault(containing: url, among: recentVaults) {
             setVault(host)
             if !selectResolved(url) { beep() }
             return
@@ -997,8 +1066,8 @@ final class VaultStore: ObservableObject {
     @discardableResult
     private func selectResolved(_ url: URL, inNewTab: Bool = true) -> Bool {
         if files.contains(where: { $0.id == url }) { select(url, inNewTab: inNewTab); return true }
-        let resolved = url.resolvingSymlinksInPath().path
-        if let match = files.first(where: { $0.id.resolvingSymlinksInPath().path == resolved }) {
+        let resolved = VaultRef(url).path
+        if let match = files.first(where: { VaultRef($0.id).path == resolved }) {
             select(match.id, inNewTab: inNewTab); return true
         }
         return false
@@ -1013,39 +1082,39 @@ final class VaultStore: ObservableObject {
     func openLocalLink(_ raw: String) {
         let decoded = raw.removingPercentEncoding ?? raw
         guard !decoded.isEmpty else { beep(); return }
-        var candidates: [URL] = []
-        if decoded.hasPrefix("/") {
-            candidates.append(URL(fileURLWithPath: decoded))
-        } else {
-            if let noteDir = selection?.deletingLastPathComponent() {
-                candidates.append(noteDir.appendingPathComponent(decoded))
+        guard let (candidate, isDirectory) = Self.localDestination(decoded, from: selection, root: vaultURL)
+        else { beep(); return }
+        if isDirectory {
+            // In-vault folders reveal in the sidebar without leaving Folio.
+            if isInsideVault(candidate), treeContains(candidate) {
+                sidebarRevealRequest = candidate
             }
-            if let root = vaultURL { candidates.append(root.appendingPathComponent(decoded)) }
-        }
-        for candidate in candidates.map(\.standardizedFileURL) {
-            var isDir: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDir) else { continue }
-            if isDir.boolValue {
-                // A folder link must never bounce the reader out to Finder: inside
-                // the vault it reveals the folder in the explorer; outside (or a
-                // folder with no notes, absent from the tree) it's ignored.
-                if isInsideVault(candidate), treeContains(candidate) {
-                    sidebarRevealRequest = candidate
-                }
-                return
-            }
-            if Self.mdExtensions.contains(candidate.pathExtension.lowercased()) {
-                // Inside the vault → in-place navigation; outside → the external
-                // path (new tab, possibly a vault switch) so it's still reachable.
-                if selectResolved(candidate, inNewTab: false) { return }
-                openExternalFile(candidate); return
-            }
-            #if os(macOS)
-            NSWorkspace.shared.open(candidate)   // non-note file (image, PDF) → default app
-            #endif
             return
         }
-        beep()
+        if Self.mdExtensions.contains(candidate.pathExtension.lowercased()) {
+            if selectResolved(candidate, inNewTab: false) { return }
+            openExternalFile(candidate); return
+        }
+        #if os(macOS)
+        NSWorkspace.shared.open(candidate)   // non-note file (image, PDF) → default app
+        #endif
+    }
+
+    nonisolated private static func localDestination(_ path: String, from file: URL?, root: URL?)
+        -> (url: URL, isDirectory: Bool)? {
+        let candidates: [URL]
+        if path.hasPrefix("/") {
+            candidates = [URL(fileURLWithPath: path)]
+        } else {
+            candidates = [file?.deletingLastPathComponent(), root].compactMap { $0?.appendingPathComponent(path) }
+        }
+        for candidate in candidates.map(\.standardizedFileURL) {
+            var isDirectory: ObjCBool = false
+            if FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDirectory) {
+                return (candidate, isDirectory.boolValue)
+            }
+        }
+        return nil
     }
 
     private func isInsideVault(_ url: URL) -> Bool {
@@ -1292,19 +1361,23 @@ final class VaultStore: ObservableObject {
     @discardableResult
     func createNote(named title: String) -> URL? {
         guard let dir = newNoteDirectory() else { return nil }
-        let stripped = title.hasSuffix(".md") ? String(title.dropLast(3)) : title
+        let name = (title as NSString).lastPathComponent.trimmingCharacters(in: .whitespaces)
+        let explicitExtension = Self.markdownExtension(of: name)
+        let ext = explicitExtension ?? Self.defaultMarkdownExtension
         // A switcher query is a note *name*, never a path: keep only the last path
         // component so "../escape" or "sub/dir" can't write outside the vault or
         // into a folder that doesn't exist.
-        let base = (stripped as NSString).lastPathComponent
+        let base = (explicitExtension == nil ? name : (name as NSString).deletingPathExtension)
             .trimmingCharacters(in: .whitespaces)
-        guard !base.isEmpty, base != ".", base != ".." else { return nil }
+        guard !base.isEmpty, base != ".", base != "..",
+              !Self.mdExtensions.contains(String(base.dropFirst()).lowercased()) || !base.hasPrefix(".")
+        else { return nil }
         let fm = FileManager.default
-        var fileName = base + ".md"
+        var fileName = base + "." + ext
         var candidate = dir.appendingPathComponent(fileName)
         var n = 1
         while fm.fileExists(atPath: candidate.path) {
-            n += 1; fileName = "\(base) \(n).md"
+            n += 1; fileName = "\(base) \(n).\(ext)"
             candidate = dir.appendingPathComponent(fileName)
         }
         return createAndOpen(at: candidate) ? candidate : nil
@@ -1331,37 +1404,62 @@ final class VaultStore: ObservableObject {
         return true
     }
 
-    func rename(_ id: URL, to newName: String) {
-        // Rename takes a file *name*, not a path — a "/" would silently move the
-        // note (or escape the vault); keep only the last component.
+    private var renameTask: Task<Void, Never>?
+
+    @discardableResult
+    func rename(_ id: URL, to newName: String) -> Task<Void, Never> {
+        let previous = renameTask
+        let root = vaultURL
+        let task = Task { [weak self] in
+            await previous?.value
+            guard let self, let root, self.vaultURL == root, !Task.isCancelled else { return }
+            await self.performRename(id, to: newName, root: root)
+        }
+        renameTask = task
+        return task
+    }
+
+    private func performRename(_ id: URL, to newName: String, root: URL) async {
+        // Rename takes a file name. Keeping only the last component prevents a move.
         let trimmed = ((newName.trimmingCharacters(in: .whitespacesAndNewlines))
             as NSString).lastPathComponent
         guard !trimmed.isEmpty, trimmed != ".", trimmed != ".." else { return }
-        var fileName = trimmed
-        if !Self.mdExtensions.contains((fileName as NSString).pathExtension.lowercased()) { fileName += ".md" }
+        let fileName = Self.markdownExtension(of: trimmed) == nil
+            ? trimmed + "." + Self.defaultMarkdownExtension : trimmed
         let dest = id.deletingLastPathComponent().appendingPathComponent(fileName)
         guard dest != id else { return }
-        // Settle any pending save *before* the move: a debounced write captured the
-        // old URL, and after the move that URL is gone — the save would be dropped
-        // (losing the edit) and the reload that follows would replace the editor's
-        // text with the pre-edit contents the move carried across.
+
+        // Read the pre-rename filesystem so links can still resolve to the old URL.
+        flushSave()
+        guard let version = RewriteVersion(id) else { beep(); return }
+        let urls = files.map(\.url)
+        let names = noteByName
+        let rewrites = await Task.detached {
+            Self.planLinkUpdates(from: id, to: dest, files: urls, root: root, noteByName: names)
+        }.value
+        guard vaultURL == root, !Task.isCancelled else { return }
+        guard RewriteVersion(id) == version else { beep(); return }
+
+        // An edit may have landed during the scan. Save it before moving. Each
+        // affected file is checked again before applying its planned rewrite.
         flushSave()
         do {
             try FileManager.default.moveItem(at: id, to: dest)
-            let changed = updateLinks(from: id, to: dest)
+            let changed = updateLinks(rewrites, from: id, to: dest)
             if selection == id { selection = dest; loadedURL = dest }
             if let i = openTabs.firstIndex(of: id) { openTabs[i] = dest }   // keep tab on rename
             remapNavigationState(from: id, to: dest)
-            if let open = loadedURL, changed.contains(open) {
-                content = (try? String(contentsOf: open, encoding: .utf8)) ?? content
+            if let open = loadedURL, changed.contains(open),
+               let updated = rewrites.first(where: { $0.url == (open == dest ? id : open) })?.text {
+                diskContent = updated
+                if content != updated { content = updated }
+                cacheContent(updated, for: open)
             }
             refresh()
             updateOutline()
             persistSession()
         } catch {
-            #if os(macOS)
-            NSSound.beep()
-            #endif
+            beep()
         }
     }
 
@@ -1380,29 +1478,78 @@ final class VaultStore: ObservableObject {
         persistRecents()
     }
 
-    /// Rewrite every link that pointed at `old` so it points at `new`, across the
-    /// whole vault. Covers both link forms Folio can follow:
-    ///   - wikilinks — `[[Note]]`, `[[Note|alias]]`, `[[Note#heading]]`, and the
-    ///     path-qualified `[[folder/Note]]`, with or without an extension;
-    ///   - Markdown links — `[text](folder/Note.md)`, including `<…>`-wrapped and
-    ///     percent-encoded destinations, resolved the way `openLocalLink` does.
-    /// Returns the set of files actually changed. A write that fails beeps and is
-    /// logged rather than swallowed — a half-applied rewrite is never silent.
-    @discardableResult
-    private func updateLinks(from old: URL, to new: URL) -> Set<URL> {
-        let oldBase = (old.lastPathComponent as NSString).deletingPathExtension
-        let newBase = (new.lastPathComponent as NSString).deletingPathExtension
+    /// Check that the note read during the background scan is still the one on
+    /// disk. Atomic saves can replace a file even when its byte count is unchanged.
+    private struct RewriteVersion: Equatable, Sendable {
+        let volume: UInt64
+        let inode: UInt64
+        let size: UInt64
+        let modified: Date
+
+        init?(_ url: URL) {
+            guard let attributes = try? FileManager.default.attributesOfItem(atPath: VaultRef(url).path),
+                  let volume = attributes[.systemNumber] as? NSNumber,
+                  let inode = attributes[.systemFileNumber] as? NSNumber,
+                  let size = attributes[.size] as? NSNumber,
+                  let modified = attributes[.modificationDate] as? Date else { return nil }
+            self.volume = volume.uint64Value
+            self.inode = inode.uint64Value
+            self.size = size.uint64Value
+            self.modified = modified
+        }
+    }
+
+    private struct LinkUpdate: Sendable {
+        let url: URL
+        let version: RewriteVersion
+        let text: String
+    }
+
+    nonisolated private static func planLinkUpdates(from old: URL, to new: URL, files: [URL],
+                                                   root: URL, noteByName: [String: [URL]]) -> [LinkUpdate] {
+        let oldBase = old.deletingPathExtension().lastPathComponent
+        let newBase = new.deletingPathExtension().lastPathComponent
         guard oldBase.caseInsensitiveCompare(newBase) != .orderedSame else { return [] }
 
+        return files.compactMap { url in
+            guard let version = RewriteVersion(url),
+                  let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+            // A Markdown destination can also mention the old name in escaped form.
+            // A malformed escape elsewhere in the note makes whole-text decoding
+            // fail, so in that case let the per-destination rewrite check it.
+            if text.range(of: oldBase, options: .caseInsensitive) == nil {
+                guard text.contains("]("), text.contains("%") else { return nil }
+                if let decoded = text.removingPercentEncoding,
+                   decoded.range(of: oldBase, options: .caseInsensitive) == nil { return nil }
+            }
+
+            let code = CodeRanges.inMarkdown(text)
+            var edits = rewrite(text, matching: wikiTargetRegex, skipping: code) { target in
+                rewriteWikilink(target, old: old, new: new, root: root, noteByName: noteByName)
+            }
+            edits += rewrite(text, matching: mdDestRegex, skipping: code) { raw in
+                rewriteMarkdownLink(raw, from: url, old: old, new: new, root: root)
+            }
+            guard !edits.isEmpty else { return nil }
+            let updated = NSMutableString(string: text)
+            var nextLocation = updated.length
+            for (range, replacement) in edits.sorted(by: { $0.0.location > $1.0.location }) {
+                guard NSMaxRange(range) <= nextLocation else { continue }
+                updated.replaceCharacters(in: range, with: replacement)
+                nextLocation = range.location
+            }
+            return LinkUpdate(url: url, version: version, text: updated as String)
+        }
+    }
+
+    /// Apply only plans whose files still match the versions read in the scan.
+    private func updateLinks(_ rewrites: [LinkUpdate], from old: URL, to new: URL) -> Set<URL> {
         var changed: Set<URL> = []
         var failed: [URL] = []
-        // The index still holds the pre-rename URL; read that note at its new home
-        // so a note linking to *itself* gets rewritten too.
-        for url in files.map({ $0.url == old ? new : $0.url }) {
-            guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
-            var updated = rewriteWikilinks(in: text, old: old, oldBase: oldBase, newBase: newBase)
-            updated = rewriteMarkdownLinks(in: updated, from: url, old: old, newBase: newBase)
-            guard updated != text else { continue }
+        for rewrite in rewrites {
+            let url = rewrite.url == old ? new : rewrite.url
+            guard RewriteVersion(url) == rewrite.version else { failed.append(url); continue }
+            let updated = rewrite.text
             do {
                 try writeNote(updated, to: url)
                 changed.insert(url)
@@ -1412,6 +1559,7 @@ final class VaultStore: ObservableObject {
         }
         if !failed.isEmpty {
             let names = failed.map(\.lastPathComponent).joined(separator: ", ")
+            let oldBase = old.deletingPathExtension().lastPathComponent
             Self.log.error("rename: \(failed.count, privacy: .public) note(s) kept stale links after renaming \(oldBase, privacy: .public): \(names, privacy: .public)")
             beep()
         }
@@ -1419,111 +1567,96 @@ final class VaultStore: ObservableObject {
     }
 
     /// `[[` + target, stopping at the alias/heading separator or the closing `]]`.
-    private static let wikiTargetRegex = try! NSRegularExpression(
+    nonisolated private static let wikiTargetRegex = try! NSRegularExpression(
         pattern: "\\[\\[([^\\[\\]\\n]*?)(?=[|#]|\\]\\])")
 
-    /// The destination of a Markdown link — either `<…>`-wrapped or a bare token,
-    /// which stops before any ` "title"` so titles are left untouched.
-    private static let mdDestRegex = try! NSRegularExpression(
+    /// The destination of a Markdown link, with any link title left untouched.
+    nonisolated private static let mdDestRegex = try! NSRegularExpression(
         pattern: "\\]\\((<[^>\\n]*>|[^()\\s\\n]*)")
 
-    /// Destinations are rewritten in place, back to front, so that the ranges taken
-    /// from the original text stay valid as the string shrinks or grows.
-    private func rewrite(_ text: String, _ rx: NSRegularExpression,
-                         _ replacement: (String) -> String?) -> String {
+    nonisolated private static func rewrite(_ text: String, matching regex: NSRegularExpression,
+                                            skipping code: [NSRange],
+                                            _ replacement: (String) -> String?) -> [(NSRange, String)] {
         let ns = text as NSString
-        var out = text
-        for m in rx.matches(in: text, range: NSRange(location: 0, length: ns.length)).reversed() {
-            let range = m.range(at: 1)
+        var codeIndex = 0
+        return regex.matches(in: text, range: NSRange(location: 0, length: ns.length)).compactMap { match in
+            while codeIndex < code.count, NSMaxRange(code[codeIndex]) <= match.range.location { codeIndex += 1 }
+            if codeIndex < code.count, NSIntersectionRange(code[codeIndex], match.range).length > 0 { return nil }
+            let range = match.range(at: 1)
             guard range.location != NSNotFound,
-                  let new = replacement(ns.substring(with: range)) else { continue }
-            out = (out as NSString).replacingCharacters(in: range, with: new)
-        }
-        return out
-    }
-
-    private func rewriteWikilinks(in text: String, old: URL,
-                                  oldBase: String, newBase: String) -> String {
-        rewrite(text, Self.wikiTargetRegex) { target in
-            let trimmed = target.trimmingCharacters(in: .whitespaces)
-            guard !trimmed.isEmpty else { return nil }
-            let ext = (trimmed as NSString).pathExtension
-            let hasMdExtension = Self.mdExtensions.contains(ext.lowercased())
-            let bare = hasMdExtension ? (trimmed as NSString).deletingPathExtension : trimmed
-            guard (bare as NSString).lastPathComponent
-                .caseInsensitiveCompare(oldBase) == .orderedSame else { return nil }
-            // A path-qualified link is only ours if the path really names this note;
-            // a same-named note in another folder must be left alone.
-            if bare.contains("/"), !wikiPath(bare, names: old) { return nil }
-
-            let dir = (bare as NSString).deletingLastPathComponent
-            var rebuilt = dir.isEmpty ? newBase : (dir as NSString).appendingPathComponent(newBase)
-            if hasMdExtension { rebuilt += "." + ext }
-            // Keep whatever padding the author wrote inside the brackets.
-            let leading = target.prefix { $0 == " " || $0 == "\t" }
-            let trailing = String(target.reversed().prefix { $0 == " " || $0 == "\t" })
-            return leading + rebuilt + trailing
+                  let updated = replacement(ns.substring(with: range)) else { return nil }
+            return (range, updated)
         }
     }
 
-    /// Whether a path-qualified wikilink target names `old`. Mirrors `resolve()`:
-    /// the path is vault-root-relative, extension optional.
-    private func wikiPath(_ target: String, names old: URL) -> Bool {
-        guard let root = vaultURL else { return false }
-        let rel = target.hasPrefix("/") ? String(target.dropFirst()) : target
-        let candidate = root.appendingPathComponent(rel).standardizedFileURL.path
-        let stripped = (old.standardizedFileURL.path as NSString).deletingPathExtension
-        return candidate.compare(stripped, options: .caseInsensitive) == .orderedSame
+    nonisolated private static func rewriteWikilink(_ target: String, old: URL, new: URL, root: URL,
+                                                    noteByName: [String: [URL]]) -> String? {
+        let trimmed = target.trimmingCharacters(in: .whitespaces)
+        let ext = markdownExtension(of: trimmed)
+        let bare = ext == nil ? trimmed : (trimmed as NSString).deletingPathExtension
+        guard (bare as NSString).lastPathComponent
+            .caseInsensitiveCompare(old.deletingPathExtension().lastPathComponent) == .orderedSame
+        else { return nil }
+
+        // Qualified links must name the old path. Bare links use the same
+        // basename and ordering as the wikilink the reader could follow.
+        let resolved = bare.contains("/") ? wikiPath(trimmed, root: root)
+            : resolve(normalized: trimmed, root: root, noteByName: noteByName)
+        guard let resolved, sameNote(resolved, old) else { return nil }
+
+        let dir = (bare as NSString).deletingLastPathComponent
+        let name = ext == nil ? new.deletingPathExtension().lastPathComponent : new.lastPathComponent
+        let rebuilt = dir.isEmpty ? name : (dir as NSString).appendingPathComponent(name)
+        let leading = target.prefix { $0 == " " || $0 == "\t" }
+        let trailing = String(target.reversed().prefix { $0 == " " || $0 == "\t" })
+        return leading + rebuilt + trailing
     }
 
-    /// Characters a bare Markdown destination can carry unescaped. `(`/`)` would
-    /// close the link early, so they come out of the URL-path set.
-    private static let mdDestAllowed = CharacterSet.urlPathAllowed
+    /// Bare Markdown destinations must escape parentheses as well as URL delimiters.
+    nonisolated private static let mdDestAllowed = CharacterSet.urlPathAllowed
         .subtracting(CharacterSet(charactersIn: "()"))
 
-    private func rewriteMarkdownLinks(in text: String, from file: URL,
-                                      old: URL, newBase: String) -> String {
-        rewrite(text, Self.mdDestRegex) { raw in
-            let angled = raw.hasPrefix("<") && raw.hasSuffix(">")
-            let body = angled ? String(raw.dropFirst().dropLast()) : raw
-            // A `#heading` fragment rides along verbatim.
-            let fragment = body.firstIndex(of: "#").map { String(body[$0...]) } ?? ""
-            let path = String(body.dropLast(fragment.count))
-            // Leave anything that isn't a vault-relative file path alone.
-            guard !path.isEmpty,
-                  path.range(of: "^[a-zA-Z][a-zA-Z0-9+.-]*:", options: .regularExpression) == nil
-            else { return nil }
-            let decoded = path.removingPercentEncoding ?? path
-            guard resolves(decoded, from: file, to: old) else { return nil }
+    nonisolated private static func rewriteMarkdownLink(_ raw: String, from file: URL, old: URL, new: URL,
+                                                        root: URL) -> String? {
+        let angled = raw.hasPrefix("<") && raw.hasSuffix(">")
+        let body = angled ? String(raw.dropFirst().dropLast()) : raw
+        // A `#heading` fragment rides along verbatim.
+        let fragment = body.firstIndex(of: "#").map { String(body[$0...]) } ?? ""
+        let path = String(body.dropLast(fragment.count))
+        guard !path.isEmpty,
+              path.range(of: "^[a-zA-Z][a-zA-Z0-9+.-]*:", options: .regularExpression) == nil
+        else { return nil }
+        let decoded = path.removingPercentEncoding ?? path
+        guard resolves(decoded, from: file, to: old, root: root) else { return nil }
 
-            let ext = (decoded as NSString).pathExtension
-            var component = ext.isEmpty ? newBase : newBase + "." + ext
-            // Re-encode if the link already was, or if the new name would otherwise
-            // break the destination (a space or paren ends it).
-            if !angled, path != decoded
-                || component.rangeOfCharacter(from: Self.mdDestAllowed.inverted) != nil {
-                component = component
-                    .addingPercentEncoding(withAllowedCharacters: Self.mdDestAllowed) ?? component
-            }
-            let dir = (path as NSString).deletingLastPathComponent
-            let rebuilt = (dir.isEmpty ? component
-                                       : (dir as NSString).appendingPathComponent(component)) + fragment
-            return angled ? "<" + rebuilt + ">" : rebuilt
+        var component = new.lastPathComponent
+        if !angled, path != decoded
+            || component.rangeOfCharacter(from: mdDestAllowed.inverted) != nil {
+            component = component.addingPercentEncoding(withAllowedCharacters: mdDestAllowed) ?? component
         }
+        let dir = (path as NSString).deletingLastPathComponent
+        let rebuilt = (dir.isEmpty ? component : (dir as NSString).appendingPathComponent(component)) + fragment
+        return angled ? "<" + rebuilt + ">" : rebuilt
     }
 
-    /// Whether a Markdown link destination written in `file` points at `old` —
-    /// resolved against the note's own folder first, then the vault root, as
-    /// `openLocalLink` does.
-    private func resolves(_ path: String, from file: URL, to old: URL) -> Bool {
-        var candidates: [URL] = []
-        if path.hasPrefix("/") { candidates.append(URL(fileURLWithPath: path)) }
-        else { candidates.append(file.deletingLastPathComponent().appendingPathComponent(path)) }
-        if let root = vaultURL { candidates.append(root.appendingPathComponent(path)) }
-        let target = old.standardizedFileURL.path
-        return candidates.contains {
-            $0.standardizedFileURL.path.compare(target, options: .caseInsensitive) == .orderedSame
-        }
+    nonisolated private static func resolves(_ path: String, from file: URL, to old: URL, root: URL) -> Bool {
+        guard let candidate = localDestination(path, from: file, root: root), !candidate.isDirectory else { return false }
+        return sameNote(candidate.url, old)
+    }
+
+    nonisolated private static func sameNote(_ candidate: URL, _ old: URL) -> Bool {
+        // A symlinked parent still names the same entry. A symlinked file is
+        // its own entry and remains in place when the file it points to moves.
+        let path = VaultRef(candidate.deletingLastPathComponent()).url
+            .appendingPathComponent(candidate.lastPathComponent).path
+        let oldPath = VaultRef(old.deletingLastPathComponent()).url
+            .appendingPathComponent(old.lastPathComponent).path
+        if path == oldPath { return true }
+        // A case-insensitive spelling can refer to the same note, but on a
+        // case-sensitive volume it can also name another file entirely.
+        guard path.caseInsensitiveCompare(oldPath) == .orderedSame,
+              let version = RewriteVersion(candidate) else { return false }
+        return version == RewriteVersion(old)
     }
 
     func delete(_ id: URL) {

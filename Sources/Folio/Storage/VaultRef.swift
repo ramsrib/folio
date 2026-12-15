@@ -23,6 +23,10 @@ struct VaultRef: Hashable, Codable, Identifiable {
         self.init(URL(fileURLWithPath: path, isDirectory: true))
     }
 
+    func contains(_ resolvedPath: String) -> Bool {
+        resolvedPath.hasPrefix(path.hasSuffix("/") ? path : path + "/")
+    }
+
     var exists: Bool {
         var isDirectory: ObjCBool = false
         return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory)
@@ -34,7 +38,7 @@ struct VaultRef: Hashable, Codable, Identifiable {
 /// rather than just the last vault touched.
 @MainActor
 enum VaultSession {
-    private static let key = "folio.openVaults"
+    private static let key = FolioDefaults.openVaults.key
     private static let d = UserDefaults.standard
 
     static var openVaults: [VaultRef] {

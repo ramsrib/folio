@@ -155,7 +155,7 @@ struct SaveSafetyTests {
     }
 
     @Test("Renaming a linked note rewrites a BOM-bearing source through its symlink")
-    func renameRewriteKeepsBOMAndLink() throws {
+    func renameRewriteKeepsBOMAndLink() async throws {
         let v = try TempVault()
         defer { v.cleanup() }
         let note = try v.write("original", to: "Old.md")
@@ -167,7 +167,7 @@ struct SaveSafetyTests {
         v.store.start()
         v.store.select(link)
 
-        v.store.rename(note, to: "New")
+        await v.store.rename(note, to: "New").value
 
         #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link.path) == "Source.txt")
         #expect(try Data(contentsOf: target) == Data(bom + Array("[[New]]\r\n".utf8)))

@@ -24,7 +24,7 @@ struct ContentView: View {
     /// sidebar made itself from one that arrived from elsewhere.
     @State private var clickedRow = ClickedRow()
 
-    private let expandedKey = "folio.expandedByVault"   // [vaultPath: [dirPath]]
+    private let expandedKey = FolioDefaults.expandedByVault.key   // [vaultPath: [dirPath]]
     private var filterActive: Bool { !filter.trimmingCharacters(in: .whitespaces).isEmpty }
 
     var body: some View {
