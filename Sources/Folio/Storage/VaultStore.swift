@@ -772,12 +772,12 @@ final class VaultStore: ObservableObject {
 
     nonisolated static func indexedTags(in text: String) -> Set<String> {
         let ns = text as NSString
-        let syntax = MarkdownParser.syntaxRanges(in: text)
+        let syntax = CodeRanges(text)
         let excluded = syntax.excluded
         let full = NSRange(location: 0, length: ns.length)
         var tags = Set<String>()
         TagSyntax.regex.enumerateMatches(in: text, range: full) { match, _, _ in
-            guard let match, !InlineMarkdown.overlaps(match.range, excluded) else { return }
+            guard let match, !CodeRanges.overlaps(match.range, excluded) else { return }
             tags.insert(ns.substring(with: match.range(at: 1)))
         }
         if let frontmatter = syntax.frontmatter {
@@ -1624,10 +1624,8 @@ final class VaultStore: ObservableObject {
                                             skipping code: [NSRange],
                                             _ replacement: (String) -> String?) -> [(NSRange, String)] {
         let ns = text as NSString
-        var codeIndex = 0
         return regex.matches(in: text, range: NSRange(location: 0, length: ns.length)).compactMap { match in
-            while codeIndex < code.count, NSMaxRange(code[codeIndex]) <= match.range.location { codeIndex += 1 }
-            if codeIndex < code.count, NSIntersectionRange(code[codeIndex], match.range).length > 0 { return nil }
+            guard !CodeRanges.overlaps(match.range, code) else { return nil }
             let range = match.range(at: 1)
             guard range.location != NSNotFound,
                   let updated = replacement(ns.substring(with: range)) else { return nil }

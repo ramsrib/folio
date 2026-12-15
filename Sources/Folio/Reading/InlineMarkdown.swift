@@ -104,9 +104,9 @@ enum InlineMarkdown {
         let ns = text as NSString
         let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
         guard !matches.isEmpty else { return text }
-        let code = codeSpans(in: ns, range: NSRange(location: 0, length: ns.length)).map(\.whole)
+        let code = CodeRanges.codeSpans(in: ns, range: NSRange(location: 0, length: ns.length)).map(\.whole)
         let out = NSMutableString(string: text)
-        for match in matches.reversed() where !overlaps(match.range, code) {
+        for match in matches.reversed() where !CodeRanges.overlaps(match.range, code) {
             if let value = replacement(ns.substring(with: match.range(at: 1))) {
                 out.replaceCharacters(in: match.range, with: value)
             }
@@ -145,69 +145,5 @@ enum InlineMarkdown {
             components.queryItems = items
             return components.url
         }
-    }
-
-    /// Ranges from the scanner are ordered and disjoint.
-    static func overlaps(_ range: NSRange, _ sorted: [NSRange]) -> Bool {
-        var lo = 0
-        var hi = sorted.count
-        while lo < hi {
-            let mid = (lo + hi) / 2
-            if NSMaxRange(sorted[mid]) <= range.location { lo = mid + 1 }
-            else { hi = mid }
-        }
-        return lo < sorted.count && sorted[lo].location < NSMaxRange(range)
-    }
-
-    struct CodeSpan {
-        let whole: NSRange
-        let body: NSRange
-    }
-
-    /// An opener pairs with the next backtick run of the same length. Escapes
-    /// can quote an opening backtick, while backslashes inside code are literal.
-    static func codeSpans(in ns: NSString, range: NSRange) -> [CodeSpan] {
-        let end = NSMaxRange(range)
-        var runs: [NSRange] = []
-        var escaped: [Bool] = []
-        var i = range.location
-        var slashCount = 0
-        while i < end {
-            let character = ns.character(at: i)
-            if character == 96 {
-                let start = i
-                repeat { i += 1 } while i < end && ns.character(at: i) == 96
-                runs.append(NSRange(location: start, length: i - start))
-                escaped.append(slashCount % 2 == 1)
-            } else {
-                i += 1
-            }
-            slashCount = character == 92 ? slashCount + 1 : 0
-        }
-
-        // Find the next matching run in one pass, even when most runs are
-        // unmatched. An escaped opener leaves the rest of its run available.
-        var nextByLength: [Int: Int] = [:]
-        var closers = [Int?](repeating: nil, count: runs.count)
-        for index in runs.indices.reversed() {
-            let length = runs[index].length
-            let openingLength = length - (escaped[index] ? 1 : 0)
-            if openingLength > 0 { closers[index] = nextByLength[openingLength] }
-            nextByLength[length] = index
-        }
-
-        var spans: [CodeSpan] = []
-        var index = 0
-        while index < runs.count {
-            guard let closer = closers[index] else { index += 1; continue }
-            let first = runs[index]
-            let last = runs[closer]
-            let start = first.location + (escaped[index] ? 1 : 0)
-            spans.append(CodeSpan(
-                whole: NSRange(location: start, length: NSMaxRange(last) - start),
-                body: NSRange(location: NSMaxRange(first), length: last.location - NSMaxRange(first))))
-            index = closer + 1
-        }
-        return spans
     }
 }

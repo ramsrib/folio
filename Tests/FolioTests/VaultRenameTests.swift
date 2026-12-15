@@ -51,6 +51,54 @@ struct VaultRenameTests {
         #expect(try fixture.read("Links.md") == code + "\n\n[[New]] [real](New.md)")
     }
 
+    @Test("The reader, editor, index and rename agree where code ends")
+    func sharedCodeBoundaries() async throws {
+        let list = "    ~~~~lang\n    # List code\n    ~~~~ with-info\n    [[Old]] #list_code\n"
+        let quote = "> ````lang\n> > ````\n> # Quote code\n> [[Old]] #quote_code\n> `````\n"
+        let inline = "``[[Old]] `\n#inline_code``"
+        let visible = "Prose #visible [[Old]]"
+        let source = "- item\n" + list + visible + "\n\n" + quote
+            + "A " + inline + " span.\n\n# Heading\n\n"
+            + "Before\n    ```info [[Old]] #still_prose\n"
+
+        let ns = source as NSString
+        #expect(CodeRanges.inMarkdown(source).map { ns.substring(with: $0) } == [list, quote, inline])
+        let blocks = MarkdownParser.parse(source)
+        #expect(blocks.compactMap { block -> String? in
+            if case let .code(_, text) = block.kind { return text }
+            return nil
+        } == ["# List code\n~~~~ with-info\n[[Old]] #list_code", "> ````\n# Quote code\n[[Old]] #quote_code"])
+        #expect(VaultStore.outlineItems(in: source).map(\.title) == ["Heading"])
+        #expect(VaultStore.indexedTags(in: source) == ["visible", "still_prose"])
+
+        let theme = Theme(bodySize: 16, family: .system)
+        let storage = NSTextStorage(string: source)
+        MarkdownHighlighter.apply(to: storage, theme: theme, cursorLine: NSRange(location: 0, length: 0)) {
+            $0 == "Old"
+        }
+        for token in ["#list_code", "#quote_code", "#inline_code"] {
+            #expect(storage.attribute(.font, at: ns.range(of: token).location, effectiveRange: nil) as? NSFont
+                    == theme.mono)
+        }
+        func linkCount(_ styled: NSAttributedString) -> Int {
+            var count = 0
+            styled.enumerateAttribute(.link, in: NSRange(location: 0, length: styled.length)) { link, _, _ in
+                if link != nil { count += 1 }
+            }
+            return count
+        }
+        #expect(linkCount(storage) == 2)
+        let rendered = NoteTextRenderer(bodySize: 16, family: .system, contentWidth: 660).render(blocks)
+        #expect(linkCount(rendered) == 2)
+
+        let fixture = try VaultFixture(["Old.md": "target", "Links.md": source])
+        defer { fixture.remove() }
+        await fixture.store.rename(try fixture.note("Old.md"), to: "New").value
+        let expected = source.replacingOccurrences(of: visible, with: "Prose #visible [[New]]")
+            .replacingOccurrences(of: "info [[Old]]", with: "info [[New]]")
+        #expect(try fixture.read("Links.md") == expected)
+    }
+
     @Test("Rename preserves percent escapes, angle brackets, titles, and fragments")
     func markdownDestinations() async throws {
         let fixture = try VaultFixture([

@@ -43,17 +43,17 @@ enum MarkdownHighlighter {
         // Frontmatter is YAML, not Markdown: style it as metadata (mono, dimmed,
         // keys tinted) and — critically — exclude it from every Markdown rule
         // below. A YAML comment (`# deploy notes`) once rendered as a giant H1.
-        let syntax = MarkdownParser.syntaxRanges(in: text)
+        let syntax = CodeRanges(text)
         if let fm = syntax.frontmatter { styleFrontmatter(storage, ns, fm, theme, cursorLine) }
         let content: NSRange = syntax.frontmatter.map {
             NSRange(location: NSMaxRange($0), length: ns.length - NSMaxRange($0))
         } ?? full
         let excluded = syntax.excluded
-        let blockCode = syntax.blockCode
+        let blockCode = syntax.blocks.map(\.range)
         let nonProse = (blockCode + syntax.ignored).sorted { $0.location < $1.location }
 
         ns.enumerateSubstrings(in: content, options: .byLines) { sub, lineRange, _, _ in
-            guard !InlineMarkdown.overlaps(lineRange, blockCode) else { return }
+            guard !CodeRanges.overlaps(lineRange, blockCode) else { return }
             let line = sub ?? ns.substring(with: lineRange)
             let lineNS = NSRange(location: 0, length: (line as NSString).length)
             let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -111,7 +111,7 @@ enum MarkdownHighlighter {
 
         // Wikilinks: resolved (accent) vs unresolved (red); whole span clickable.
         wiki.enumerateMatches(in: text, range: content) { m, _, _ in
-            guard let m, !InlineMarkdown.overlaps(m.range, excluded) else { return }
+            guard let m, !CodeRanges.overlaps(m.range, excluded) else { return }
             let whole = m.range, content = m.range(at: 1)
             let link = InlineMarkdown.Wikilink(ns.substring(with: content))
             let resolved = (link.target.isEmpty && link.heading != nil) || resolveWikilink(link.target)
@@ -127,9 +127,9 @@ enum MarkdownHighlighter {
             let whole = m.range, label = m.range(at: 1), dest = m.range(at: 2)
             let opening = NSRange(location: whole.location, length: label.location - whole.location)
             let trailing = NSRange(location: NSMaxRange(label), length: NSMaxRange(whole) - NSMaxRange(label))
-            guard !InlineMarkdown.overlaps(whole, nonProse),
-                  !InlineMarkdown.overlaps(opening, excluded),
-                  !InlineMarkdown.overlaps(trailing, excluded) else { return }
+            guard !CodeRanges.overlaps(whole, nonProse),
+                  !CodeRanges.overlaps(opening, excluded),
+                  !CodeRanges.overlaps(trailing, excluded) else { return }
             storage.addAttributes([.foregroundColor: Theme.accent,
                                    .underlineStyle: NSUnderlineStyle.single.rawValue], range: label)
             if let url = URL(string: ns.substring(with: dest)) { storage.addAttribute(.link, value: url, range: label) }
@@ -138,7 +138,7 @@ enum MarkdownHighlighter {
         }
 
         tag.enumerateMatches(in: text, range: content) { m, _, _ in
-            guard let m, !InlineMarkdown.overlaps(m.range, excluded) else { return }
+            guard let m, !CodeRanges.overlaps(m.range, excluded) else { return }
             storage.addAttribute(.foregroundColor, value: Theme.accent, range: m.range)
         }
 
@@ -177,7 +177,7 @@ enum MarkdownHighlighter {
                                _ text: String, _ full: NSRange, _ excluded: [NSRange], _ cursorLine: NSRange,
                                _ attrs: [NSAttributedString.Key: Any], _ bodyColor: NSColor) {
         regex.enumerateMatches(in: text, range: full) { m, _, _ in
-            guard let m, !InlineMarkdown.overlaps(m.range, excluded) else { return }
+            guard let m, !CodeRanges.overlaps(m.range, excluded) else { return }
             let whole = m.range
             let content = m.numberOfRanges > 1 ? m.range(at: 1) : whole
             guard content.location != NSNotFound else { return }
