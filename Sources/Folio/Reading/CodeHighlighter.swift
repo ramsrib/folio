@@ -5,9 +5,8 @@ import UIKit
 import AppKit
 #endif
 
-/// Lightweight, language-agnostic syntax highlighter for fenced code blocks in
-/// Reading mode. Not a full parser — regex passes for comments, strings,
-/// numbers, and a broad set of common keywords. Good enough to make code legible.
+/// Lightweight syntax highlighter for code blocks in Reading mode. Comments
+/// follow the fence language, while keywords and literals share a vocabulary.
 enum CodeHighlighter {
     private static func mono(_ size: CGFloat) -> PlatformFont {
         PlatformFont.monospacedSystemFont(ofSize: size, weight: .regular)
@@ -32,8 +31,30 @@ enum CodeHighlighter {
     }
     private static let identifier = rx("\\b[A-Za-z_][A-Za-z0-9_]*\\b")
     private static let number = rx("\\b\\d[\\d_]*(?:\\.\\d+)?\\b")
-    private static let string = rx("\"[^\"\\n]*\"|'[^'\\n]*'|`[^`]*`")
-    private static let comment = rx("//[^\\n]*|#[^\\n]*|/\\*.*?\\*/|--[^\\n]*", [.dotMatchesLineSeparators])
+    private static let string = #""[^"\n]*"|'[^'\n]*'|`[^`]*`"#
+    private static let stringsOnly = tokens()
+    private static let hashComments = tokens(##"#[^\n]*"##)
+    private static let shellComments = tokens(##"(?<![^\s;|&()<>])#[^\n]*"##)
+    private static let slashComments = tokens(#"//[^\n]*|/\*.*?\*/"#)
+    private static let dashComments = tokens(#"--[^\n]*"#)
+    private static let htmlComments = tokens(#"<!--.*?-->"#)
+
+    private static func tokens(_ comments: String? = nil) -> NSRegularExpression {
+        rx("(" + string + ")" + (comments.map { "|(?:" + $0 + ")" } ?? ""), [.dotMatchesLineSeparators])
+    }
+
+    private static func tokens(for language: String) -> NSRegularExpression {
+        switch language.lowercased() {
+        case "sh", "shell", "bash", "zsh": return shellComments
+        case "py", "python", "rb", "ruby", "yaml", "yml", "toml", "make", "makefile": return hashComments
+        case "c", "h", "cpp", "c++", "cc", "hpp", "cxx", "objc", "objective-c", "csharp", "cs", "c#",
+             "js", "javascript", "jsx", "ts", "typescript", "tsx", "swift", "go", "golang",
+             "rust", "rs", "java", "kt", "kotlin", "css": return slashComments
+        case "sql", "lua", "hs", "haskell": return dashComments
+        case "html", "xml", "md", "markdown": return htmlComments
+        default: return stringsOnly
+        }
+    }
 
     /// Highlighted-block memo — same rationale as `InlineMarkdown`'s cache: the
     /// regex passes re-ran for every visible code block on every tab switch.
@@ -69,8 +90,13 @@ enum CodeHighlighter {
             }
         }
         apply(number, code, full, storage, .systemOrange)
-        apply(string, code, full, storage, .systemGreen)
-        apply(comment, code, full, storage, .pSecondaryLabel)
+        // A comment marker inside a string is literal, and the same goes for
+        // quotes inside a comment. A combined scan lets the first token win.
+        tokens(for: language).enumerateMatches(in: code, range: full) { m, _, _ in
+            guard let m else { return }
+            let color: PlatformColor = m.range(at: 1).location == NSNotFound ? .pSecondaryLabel : .systemGreen
+            storage.addAttribute(.foregroundColor, value: color, range: m.range)
+        }
 
         return storage
     }
