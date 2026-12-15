@@ -22,6 +22,8 @@ final class VaultStore: ObservableObject {
     @Published var selection: MarkdownFile.ID?
     @Published var content: String = ""
     @Published private(set) var savedAt: Date?
+    @Published var fileOperationMessage: String?
+    @Published private(set) var noteReadIssue: NoteReadIssue?
     @Published private(set) var outline: [OutlineItem] = []
     @Published private(set) var backlinks: [Backlink] = []
     @Published var scrollRequest: Int?   // character offset for the editor to scroll to
@@ -64,7 +66,11 @@ final class VaultStore: ObservableObject {
         "venv", "build", "dist", "out", "target", "DerivedData", "coverage",
     ]
     private var loadedURL: URL?
-    private var diskContent = ""   // last content known to be on disk (dirty check)
+    private var diskContent = ""
+    private var diskBytes = Data()   // exact bytes last read or written, including a BOM
+    private var hasUnsavedEdits: Bool {
+        loadedURL != nil && noteReadIssue == nil && !content.utf8.elementsEqual(diskContent.utf8)
+    }
     /// The last text read for each note, so one that disappears from disk stays
     /// readable instead of blanking. Kept for every open tab — that's the
     /// guarantee: a tab you have read stays readable when its file dies — plus the
@@ -155,8 +161,9 @@ final class VaultStore: ObservableObject {
         setVault(url)
     }
 
-    func setVault(_ url: URL) {
-        flushSave()
+    @discardableResult
+    func setVault(_ url: URL) -> Bool {
+        guard flushSave() else { return false }
         if let previous = vaultURL { VaultSession.closed(VaultRef(previous)) }
         vaultURL = url
         VaultSession.opened(VaultRef(url))
@@ -169,7 +176,7 @@ final class VaultStore: ObservableObject {
         }
         #endif
         addRecent(url)
-        selection = nil; content = ""; loadedURL = nil
+        selection = nil; content = ""; loadedURL = nil; noteReadIssue = nil
         lastKnownContent = [:]; contentCacheOrder = []
         outline = []; backlinks = []; openTabs = []
         recentFiles = []
@@ -177,6 +184,7 @@ final class VaultStore: ObservableObject {
         refresh()
         startWatching()
         restoreSession()
+        return true
     }
 
     private func addRecent(_ url: URL) {
@@ -259,12 +267,12 @@ final class VaultStore: ObservableObject {
     func closeTab(_ url: URL) {
         guard let idx = openTabs.firstIndex(of: url) else { return }
         let wasActive = selection == url
+        if wasActive, !flushSave() { return }
         openTabs.remove(at: idx)
         recentlyClosed.append(url); trimClosed()
         if wasActive {
-            if loadedURL == url { saveTask?.cancel(); saveTask = nil }
-            flushSave()
             selection = nil; loadedURL = nil
+            if noteReadIssue != nil { noteReadIssue = nil }
             if !openTabs.isEmpty {
                 select(openTabs[min(idx, openTabs.count - 1)])
             } else {
@@ -293,23 +301,26 @@ final class VaultStore: ObservableObject {
     /// the previously active tab was among the closed.
     func closeTabsToTheRight(of url: URL) {
         guard let idx = openTabs.firstIndex(of: url), idx + 1 < openTabs.count else { return }
-        recentlyClosed.append(contentsOf: openTabs[(idx + 1)...]); trimClosed()
         let closedActive = selection.map { openTabs[(idx + 1)...].contains($0) } ?? false
+        if closedActive, !flushSave() { return }
+        recentlyClosed.append(contentsOf: openTabs[(idx + 1)...]); trimClosed()
         openTabs.removeSubrange((idx + 1)...)
         if closedActive { select(url) } else { persistSession() }
     }
 
     func closeOtherTabs(keeping url: URL) {
+        if selection != url, !flushSave() { return }
         recentlyClosed.append(contentsOf: openTabs.filter { $0 != url }); trimClosed()
         openTabs = openTabs.contains(url) ? [url] : []
         if selection != url { select(url) } else { persistSession() }
     }
 
     func closeAllTabs() {
+        guard flushSave() else { return }
         recentlyClosed.append(contentsOf: openTabs); trimClosed()
-        flushSave()
         openTabs = []
         selection = nil; loadedURL = nil; content = ""; outline = []; backlinks = []
+        if noteReadIssue != nil { noteReadIssue = nil }
         persistSession()
     }
 
@@ -423,7 +434,7 @@ final class VaultStore: ObservableObject {
         let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey])
             .contentModificationDate) ?? .distantPast
         if let cached = linkCache[url], cached.mtime == mtime {
-            if url == loadedURL { maybeReloadOpenNote() }
+            if url == selection { reconcileOpenNote() }
             return   // duplicate/echoed event — content already indexed
         }
         let info = extractInfo(url)
@@ -447,7 +458,7 @@ final class VaultStore: ObservableObject {
         for tag in info.tags { tags[tag, default: []].append(url) }
         tagsIndex = tags
 
-        if url == loadedURL { maybeReloadOpenNote() }
+        if url == selection { reconcileOpenNote() }
     }
 
     // MARK: - File listing (tree + flat) + link index
@@ -503,24 +514,11 @@ final class VaultStore: ObservableObject {
         // (invalid UTF-8, a permissions blip, a file deleted again between the
         // scan and here) would otherwise blank the note, overwrite its snapshot
         // with "" and hand back a write target over a file that does exist.
-        if loadedURL == nil, openTabs.contains(sel), fileIDs.contains(sel) {
-            guard let disk = try? String(contentsOf: sel, encoding: .utf8) else {
-                // Listed but unreadable is not a note that came back. Keep it
-                // missing *and* out of the index, so the tab stays struck through
-                // and Write stays off — the state has to match the write target.
-                fileIDs.remove(sel)
-                return
-            }
-            // Disk wins: the note was read-only while it was gone, so there are no
-            // local edits to lose, and the file may well have come back different.
-            content = disk
-            diskContent = disk
-            loadedURL = sel
-            cacheContent(disk, for: sel)
-            updateOutline()
-            return
+        if isSelectionReadOnly, openTabs.contains(sel) {
+            readOpenNote(sel, fallback: content)
+        } else {
+            maybeReloadOpenNote()
         }
-        maybeReloadOpenNote()
     }
 
     /// If the open note changed on disk (cloud sync / another app / the iOS app)
@@ -528,20 +526,73 @@ final class VaultStore: ObservableObject {
     /// a save is pending preserves unsaved local edits.
     private func maybeReloadOpenNote() {
         guard let url = loadedURL else { return }
-        // Checked *before* the pending-save guard below, and so before any read: a
-        // save protects unsaved edits from being overwritten by a reload, but it
-        // must not outlive the file it was going to write. Left pending, it would
-        // recreate the note — or, if the path is taken over in the meantime,
-        // overwrite the new file with text from before the deletion.
-        guard FileManager.default.fileExists(atPath: url.path) else { markMissing(url); return }
-        guard saveTask == nil else { return }
-        // A read can still fail on a file that exists (invalid UTF-8, a
-        // permissions blip); leave the note as it is rather than blank it.
-        guard let disk = try? String(contentsOf: url, encoding: .utf8), disk != content else { return }
-        content = disk
-        diskContent = disk
-        cacheContent(disk, for: url)
+        do {
+            let bytes = try Data(contentsOf: url)
+            guard bytes != diskBytes, saveTask == nil else { return }
+            // A failed save is still dirty after its debounce has ended. A
+            // rename can also change the buffer directly to match its rewrite.
+            guard !hasUnsavedEdits || Self.noteText(in: bytes)?.utf8.elementsEqual(content.utf8) == true
+            else { return }
+            acceptDisk(bytes, at: url, fallback: content)
+            updateOutline()
+        } catch {
+            if Self.isFileMissing(error) {
+                if hasUnsavedEdits { flushSave() } else { markMissing(url) }
+            } else if !hasUnsavedEdits {
+                markUnreadable(.unreadable, fallback: content)
+            }
+        }
+    }
+
+    enum NoteReadIssue {
+        case invalidUTF8, unreadable
+
+        var message: String {
+            switch self {
+            case .invalidUTF8: "This file isn’t UTF-8. Folio can’t open it."
+            case .unreadable: "Folio can’t read this file."
+            }
+        }
+    }
+
+    private static func isFileMissing(_ error: Error) -> Bool {
+        guard let error = error as? CocoaError else { return false }
+        return error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile
+    }
+
+    private func readOpenNote(_ url: URL, fallback: String) {
+        do {
+            acceptDisk(try Data(contentsOf: url), at: url, fallback: fallback)
+            // A file can reappear after a scan missed it.
+            fileIDs.insert(url)
+        } catch {
+            if Self.isFileMissing(error) {
+                if !content.utf8.elementsEqual(fallback.utf8) { content = fallback }
+                markMissing(url)
+            } else {
+                markUnreadable(.unreadable, fallback: fallback)
+            }
+        }
         updateOutline()
+    }
+
+    private func acceptDisk(_ bytes: Data, at url: URL, fallback: String) {
+        guard let text = Self.noteText(in: bytes) else {
+            markUnreadable(.invalidUTF8, fallback: fallback)
+            return
+        }
+        diskBytes = bytes
+        diskContent = text
+        loadedURL = url
+        if noteReadIssue != nil { noteReadIssue = nil }
+        if !content.utf8.elementsEqual(text.utf8) { content = text }
+        cacheContent(text, for: url)
+    }
+
+    private func markUnreadable(_ issue: NoteReadIssue, fallback: String) {
+        loadedURL = nil
+        if noteReadIssue != issue { noteReadIssue = issue }
+        if !content.utf8.elementsEqual(fallback.utf8) { content = fallback }
     }
 
     /// The open note's file is gone: snapshot what we're showing and give up the
@@ -550,6 +601,7 @@ final class VaultStore: ObservableObject {
         saveTask?.cancel(); saveTask = nil
         cacheContent(content, for: url)
         loadedURL = nil
+        if noteReadIssue != nil { noteReadIssue = nil }
         // Drop it from the index here too, not just at the next refresh: the tab
         // has to strike through and Write has to switch off in the same beat the
         // write target goes away, or the UI invites edits that can never land.
@@ -569,9 +621,10 @@ final class VaultStore: ObservableObject {
     /// still lands in the missing state, because `select` trusts the read.
     func isMissing(_ url: URL) -> Bool { !fileIDs.contains(url) }
 
-    /// `isMissing` for the active note — the one question the note pane, the mode
-    /// switch and ⌘E all ask.
+    /// `isMissing` for the active note.
     var isSelectionMissing: Bool { selection.map(isMissing) ?? false }
+
+    var isSelectionReadOnly: Bool { selection != nil && (loadedURL == nil || noteReadIssue != nil) }
 
     private func buildTree(_ dir: URL, root: URL, flat: inout [MarkdownFile]) -> [VaultNode] {
         let fm = FileManager.default
@@ -686,7 +739,7 @@ final class VaultStore: ObservableObject {
         // the open note (folders toggle expansion in the explorer instead).
         guard let id, id != selection,
               fileIDs.contains(id) || openTabs.contains(id) else { return }
-        flushSave()
+        guard flushSave() else { return }
 
         // History: record where we're leaving from (unless this *is* a replay), and
         // clear the forward stack — a fresh navigation forks the timeline.
@@ -715,25 +768,9 @@ final class VaultStore: ObservableObject {
         // deletion the watcher hasn't delivered yet still has the note in `files`,
         // and trusting that would blank the pane, overwrite the cached text with
         // "" and take a write target on a file that no longer exists.
-        let text: String? = isMissing(id) ? nil : try? String(contentsOf: id, encoding: .utf8)
-        if let text {
-            content = text
-            diskContent = text
-            loadedURL = id
-            cacheContent(text, for: id)
-        } else {
-            // Read-only by construction: with no `loadedURL` every save path
-            // stands down, so nothing here can resurrect the file on disk.
-            content = lastKnownContent[id] ?? ""
-            diskContent = content
-            loadedURL = nil
-            // Drop it from the index straight away so the tab strikes through and
-            // Write switches off now, rather than at the next refresh.
-            fileIDs.remove(id)
-        }
+        readOpenNote(id, fallback: lastKnownContent[id] ?? "")
         savedAt = nil
         noteOpened(id)
-        updateOutline()
         updateBacklinks()
         updateHistoryFlags()
         persistSession()
@@ -1067,26 +1104,10 @@ final class VaultStore: ObservableObject {
     func scheduleSave() {
         guard loadedURL != nil else { return }
         saveTask?.cancel()
-        let url = loadedURL
-        let text = content
         saveTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(500))
             if Task.isCancelled { return }
-            guard let url else { return }
-            // A save only ever *updates* a note. If the file went away while the
-            // debounce was running (trashed in Finder, dropped by a branch switch,
-            // renamed out from under us) writing would resurrect it — Folio is a
-            // reader, so a deleted note stays deleted. Fall into the missing state
-            // instead, keeping the text on screen.
-            guard FileManager.default.fileExists(atPath: url.path) else {
-                self?.saveTask = nil
-                self?.refresh()
-                return
-            }
-            try? text.write(to: url, atomically: true, encoding: .utf8)
-            self?.diskContent = text
-            self?.savedAt = Date()
-            self?.saveTask = nil      // clear so external-change reload can run again
+            self?.flushSave()
         }
     }
 
@@ -1106,13 +1127,114 @@ final class VaultStore: ObservableObject {
         contentCacheOrder = contentCacheOrder.filter { keep.contains($0) }
     }
 
-    func flushSave() {
+    @discardableResult
+    func flushSave() -> Bool {
         saveTask?.cancel(); saveTask = nil
-        guard let url = loadedURL, content != diskContent else { return }   // skip if unchanged
-        // Same rule as the debounced save: never bring a deleted note back.
-        guard FileManager.default.fileExists(atPath: url.path) else { markMissing(url); return }
-        try? content.write(to: url, atomically: true, encoding: .utf8)
-        diskContent = content
+        guard let url = loadedURL, hasUnsavedEdits else { return true }
+        do {
+            let (bytes, target) = try writeNote(content, to: url, replacing: diskBytes)
+            diskBytes = bytes
+            diskContent = content
+            cacheContent(content, for: url)
+            savedAt = Date()
+            // The watcher skips our writes, and an old mtime can be cached on
+            // the URL itself (especially for a symlink whose inode didn't change).
+            var changedNotes: Set<URL> = [url]
+            if target != url,
+               let path = try? target.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath {
+                changedNotes.insert(URL(fileURLWithPath: path))
+            }
+            for changed in changedNotes.intersection(fileIDs) {
+                linkCache[changed] = nil
+                reindexNote(changed)
+            }
+            updateBacklinks()
+            revision &+= 1
+        } catch SaveConflict.diskChanged(let removed) {
+            return preserveConflictingEdit(at: url, removed: removed)
+        } catch {
+            reportFileOperation("Folio couldn’t save “\(url.lastPathComponent)”. Your edits are still open.", at: url, error: error)
+            return false
+        }
+        return true
+    }
+
+    private static let utf8BOM = Data([0xEF, 0xBB, 0xBF])
+
+    private static func noteText(in bytes: Data) -> String? {
+        let payload = bytes.starts(with: utf8BOM) ? bytes.dropFirst(utf8BOM.count) : bytes[...]
+        return String(validating: payload, as: UTF8.self)
+    }
+
+    private static func noteBytes(_ text: String, preservingBOMFrom original: Data) -> Data {
+        var bytes = original.starts(with: utf8BOM) ? utf8BOM : Data()
+        bytes.append(contentsOf: text.utf8)
+        return bytes
+    }
+
+    private enum SaveConflict: Error {
+        case diskChanged(removed: Bool)
+    }
+
+    @discardableResult
+    private func writeNote(_ text: String, to url: URL, replacing expected: Data? = nil) throws
+        -> (bytes: Data, target: URL) {
+        // An atomic replacement belongs at the link's target. Replacing the
+        // symlink itself would split the two names into independent notes.
+        let target = url.resolvingSymlinksInPath()
+        let existing: Data
+        do {
+            existing = try Data(contentsOf: target)
+        } catch where expected != nil && Self.isFileMissing(error) {
+            throw SaveConflict.diskChanged(removed: true)
+        }
+        let bytes = Self.noteBytes(text, preservingBOMFrom: expected ?? existing)
+        if existing == bytes { return (bytes, target) }
+        if let expected, existing != expected {
+            throw SaveConflict.diskChanged(removed: false)
+        }
+        try bytes.write(to: target, options: .atomic)
+        return (bytes, target)
+    }
+
+    private func preserveConflictingEdit(at url: URL, removed: Bool) -> Bool {
+        do {
+            let copy = try writeEditCopy(of: url, in: url.deletingLastPathComponent(), label: "conflict")
+            // Only release the editor buffer once its contents are safely on
+            // disk. If the original was removed, keep it removed.
+            loadedURL = nil
+            content = diskContent
+            savedAt = nil
+            linkCache[url] = nil
+            refresh()
+            let change = removed ? "was removed" : "changed on disk"
+            fileOperationMessage = "“\(url.lastPathComponent)” \(change). Your edits were saved as “\(copy.lastPathComponent)”."
+            Self.log.notice("save conflict: kept edits in \(copy.path, privacy: .public)")
+            beep()
+            return true
+        } catch {
+            reportFileOperation("Folio couldn’t save a conflict copy of “\(url.lastPathComponent)”. Your edits are still open.", at: url, error: error)
+            return false
+        }
+    }
+
+    private func writeEditCopy(of url: URL, in directory: URL, label: String) throws -> URL {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HHmm"
+        let stamp = formatter.string(from: Date())
+        let suffix = UUID().uuidString.prefix(8)
+        let base = url.deletingPathExtension().lastPathComponent
+        let copy = directory.appendingPathComponent("\(base) (\(label) \(stamp) \(suffix))")
+            .appendingPathExtension(url.pathExtension)
+        try Self.noteBytes(content, preservingBOMFrom: diskBytes).write(to: copy, options: .atomic)
+        return copy
+    }
+
+    private func reportFileOperation(_ message: String, at url: URL, error: Error) {
+        Self.log.error("file operation at \(url.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+        fileOperationMessage = message
+        beep()
     }
 
     // MARK: - CRUD
@@ -1249,7 +1371,7 @@ final class VaultStore: ObservableObject {
             updated = rewriteMarkdownLinks(in: updated, from: url, old: old, newBase: newBase)
             guard updated != text else { continue }
             do {
-                try updated.write(to: url, atomically: true, encoding: .utf8)
+                try writeNote(updated, to: url)
                 changed.insert(url)
             } catch {
                 failed.append(url)
@@ -1372,9 +1494,15 @@ final class VaultStore: ObservableObject {
     }
 
     func delete(_ id: URL) {
-        if loadedURL == id { saveTask?.cancel(); saveTask = nil; loadedURL = nil }
-        try? FileManager.default.trashItem(at: id, resultingItemURL: nil)
+        if loadedURL == id, !flushSave() { return }
+        do {
+            try FileManager.default.trashItem(at: id, resultingItemURL: nil)
+        } catch {
+            reportFileOperation("Folio couldn’t move “\(id.lastPathComponent)” to the Trash.", at: id, error: error)
+            return
+        }
         let wasActive = selection == id
+        if wasActive { loadedURL = nil; noteReadIssue = nil }
         let idx = openTabs.firstIndex(of: id)
         openTabs.removeAll { $0 == id }
         refresh()
