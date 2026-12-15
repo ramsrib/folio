@@ -83,6 +83,44 @@ struct MarkdownRenderingTests {
         #expect(tinted == ["#café"])
     }
 
+    @Test("The editor masks fenced and inline code, accepts CRLF YAML, and styles underscores")
+    func editorStyling() throws {
+        let source = [
+            "---", "title: [[Metadata]]", "# YAML comment", "---",
+            "~~~~bash", #"[[ -f x ]] and [link](https://example.com) #include"#,
+            "~~~", "# still code", "~~~~with-info", "~~~~~",
+            #"`` [[Inline]] [fake](fake.md) #hidden ` inner `` and [[#Heading]] [[note#Heading|Alias]]"#,
+            "_italic_ __bold__", "Prose #visible and [real](real.md)",
+            "# Unmatched `", "Next block has [[Visible]] and another unmatched `",
+        ].joined(separator: "\r\n")
+        let storage = NSTextStorage(string: source)
+        let theme = Theme(bodySize: 16, family: .system)
+        MarkdownHighlighter.apply(to: storage, theme: theme, cursorLine: NSRange(location: 0, length: 0)) {
+            $0 == "note"
+        }
+        let ns = source as NSString
+        func attributes(_ token: String) -> [NSAttributedString.Key: Any] {
+            storage.attributes(at: ns.range(of: token).location, effectiveRange: nil)
+        }
+        #expect(storage.string == source)
+        for token in ["[[Metadata]]", "[[ -f x ]]", "link", "#include", "# still code",
+                      "[[Inline]]", "fake", "#hidden"] {
+            #expect(attributes(token)[.link] == nil)
+        }
+        #expect(attributes("title")[.font] as? NSFont == theme.mono)
+        #expect(attributes("# YAML comment")[.foregroundColor] as? NSColor == Theme.yamlComment)
+        #expect(attributes("# still code")[.font] as? NSFont == theme.mono)
+        #expect(attributes("#hidden")[.foregroundColor] as? NSColor == theme.text)
+        #expect(attributes("#visible")[.foregroundColor] as? NSColor == Theme.accent)
+        #expect(attributes("bold")[.font] as? NSFont == theme.bold)
+        #expect(attributes("italic")[.font] as? NSFont == theme.italic)
+        #expect((attributes("[[#Heading]]")[.link] as? URL)?.absoluteString == "folio://wikilink?target=&heading=Heading")
+        #expect((attributes("[[note#Heading|Alias]]")[.link] as? URL)?.absoluteString ==
+                "folio://wikilink?target=note&heading=Heading")
+        #expect((attributes("real")[.link] as? URL)?.absoluteString == "real.md")
+        #expect((attributes("[[Visible]]")[.link] as? URL)?.absoluteString == "folio://wikilink?target=Visible")
+    }
+
     private func rendered(_ md: String) -> NSAttributedString {
         NoteTextRenderer(bodySize: 16, family: .system, contentWidth: 700).render(MarkdownParser.parse(md))
     }

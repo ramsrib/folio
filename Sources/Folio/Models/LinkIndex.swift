@@ -11,7 +11,12 @@ struct Backlink: Identifiable, Hashable {
 
 /// A heading in the current note, for the outline panel.
 struct OutlineItem: Identifiable, Hashable {
-    let id = UUID()
+    struct ID: Hashable {
+        let title: String
+        let ordinal: Int
+    }
+
+    let id: ID
     let level: Int
     let title: String
     let charIndex: Int   // character offset of the heading line, for scroll-to

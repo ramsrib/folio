@@ -230,4 +230,43 @@ extension MarkdownParserTests {
         }
         #expect(links == ["docs/a.md", "docs/b%20file.md", "docs/a.md", "folio://wikilink?target=ref", "here.md"])
     }
+
+    @Test("Only real headings and tags reach the outline and vault index")
+    func outlineAndIndex() {
+        let md = """
+        ---
+        # YAML comment
+        tags: [metadata]
+        ignored: prose #yaml
+        ---
+        # Heading ###
+        # Heading
+        ~~~~md
+        # comment
+        ```
+        #include
+        ~~~~~
+        Second
+        ------
+        Prose #report and `#inline`.
+
+            #indented
+
+        > ```
+        > #quoted
+        > ```
+        """
+        let crlf = md.replacingOccurrences(of: "\n", with: "\r\n")
+        let outline = VaultStore.outlineItems(in: crlf)
+        #expect(outline.map(\.title) == ["Heading", "Heading", "Second"])
+        #expect(Set(outline.map(\.id)).count == 3)
+        #expect(outline.map(\.charIndex) == ["# Heading ###", "# Heading\r", "Second"].map {
+            (crlf as NSString).range(of: $0).location
+        })
+        let edited = VaultStore.outlineItems(in: crlf.replacingOccurrences(of: "---\r\n# Heading",
+                                                                          with: "---\r\nSome prose.\r\n\r\n# Heading"))
+        #expect(edited.map(\.id) == outline.map(\.id))
+        #expect(edited.map(\.charIndex) != outline.map(\.charIndex))
+        #expect(VaultStore.indexedTags(in: crlf) == ["metadata", "report"])
+    }
 }
