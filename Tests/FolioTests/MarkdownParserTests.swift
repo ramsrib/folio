@@ -1,3 +1,5 @@
+import AppKit
+import Foundation
 import Testing
 @testable import Folio
 
@@ -60,5 +62,172 @@ extension MarkdownParserTests {
         // A four-space line is fully dedented, a tab is consumed whole, and the
         // code's own deeper indent survives.
         #expect(codeBlocks("-   item\n\n\t```\n    a\n\tb\n\t\tc\n\t```") == ["a\nb\n\tc"])
+    }
+}
+
+extension MarkdownParserTests {
+    @Test("Fences match their marker, minimum length, and an empty closing line")
+    func matchingFences() {
+        let md = """
+          ````markdown
+          ```
+          # example
+          ```
+          ````text
+          ~~~~
+          `````
+        ~~~sh
+        echo hi
+        ```\u{20}
+        ~~~
+        """
+        let blocks = MarkdownParser.parse(md)
+        #expect(blocks.count == 2)
+        #expect(codeBlocks(md) == ["```\n# example\n```\n````text\n~~~~", "echo hi\n``` "])
+        if case let .code(language, _) = blocks.first?.kind {
+            #expect(language == "markdown")
+        } else {
+            Issue.record("Expected a Markdown code block")
+        }
+        #expect(codeBlocks("   ~~~~sh\n    a\n  ~~~~~\n# After") == [" a"])
+        #expect(codeBlocks("    ```\n    # literal\n    ```") == ["```\n# literal\n```"])
+    }
+
+    @Test("Setext headings and thematic breaks retain their own meaning")
+    func setextAndRules() {
+        let md = "---\nTitle\n===\n\nSub\n---\n\n* * *\n- - -\n___\n\n# ATX ###  \n### C#"
+        let blocks = MarkdownParser.parse(md)
+        let headings = MarkdownParser.headings(in: md)
+        #expect(headings.map(\.title) == ["Title", "Sub", "ATX", "C#"])
+        #expect(headings.map(\.level) == [1, 2, 1, 3])
+        #expect(headings.map(\.anchor) == [4, 15, 41, 53])
+        #expect(blocks.filter { if case .divider = $0.kind { return true }; return false }.count == 4)
+        #expect(MarkdownParser.headings(in: "---\nHeading\n---").map(\.title) == ["Heading"])
+        #expect(MarkdownParser.headings(in: "---\n# Heading\nAnother\n---").map(\.title) ==
+                ["Heading", "Another"])
+    }
+
+    @Test("List depth follows parent content columns and continuations keep the parent")
+    func listColumnsAndContinuationParagraphs() {
+        let md = """
+        - one
+            - child
+                - grandchild
+        - two
+
+          second paragraph
+          continues here
+          - another child
+
+          back to two
+        - three
+
+        10. ten
+
+            still ten
+        """
+        let blocks = MarkdownParser.parse(md, lineBreaks: .preserve)
+        var items: [String] = []
+        var continuation: String?
+        for block in blocks {
+            switch block.kind {
+            case let .listItem(_, _, indent, text): items.append("\(indent):\(text)")
+            case let .paragraph(text): continuation = text
+            default: break
+            }
+        }
+        #expect(items == ["0:one", "1:child", "2:grandchild",
+                          "0:two\n\nsecond paragraph\ncontinues here", "1:another child",
+                          "0:three", "0:ten\n\nstill ten"])
+        #expect(continuation == "back to two")
+        #expect(codeBlocks("    first\n      second\n\n\tthird\n  after") == ["first\n  second\n\nthird"])
+    }
+
+    @Test("Nested quotes keep depth and omit nested Markdown markers from the text")
+    @MainActor func nestedQuotes() {
+        let blocks = MarkdownParser.parse("> outer\n> > x\n>> y\n> outer again")
+        let output = NoteTextRenderer(bodySize: 16, family: .system, contentWidth: 700).render(blocks)
+        #expect(output.string == "outer\nx\u{2028}y\nouter again")
+        let text = output.string as NSString
+        let outer = output.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+        let inner = output.attribute(.paragraphStyle, at: text.range(of: "x").location, effectiveRange: nil)
+            as? NSParagraphStyle
+        #expect((inner?.headIndent ?? 0) > (outer?.headIndent ?? 0))
+    }
+
+    @Test("HTML comments disappear and details display their text")
+    @MainActor func htmlBlocks() {
+        let md = """
+        Before
+
+        <!-- hidden
+        # hidden heading
+        -->
+
+        <details>
+        <summary>More</summary>
+
+        The details are here.
+
+        </details>
+
+        After
+        """
+        let blocks = MarkdownParser.parse(md)
+        let output = NoteTextRenderer(bodySize: 16, family: .system, contentWidth: 700).render(blocks)
+        #expect(output.string == "Before\nMore\nThe details are here.\nAfter")
+        #expect(MarkdownParser.headings(in: md).isEmpty)
+    }
+
+    @Test("Pipe escapes and code spans stay in their table cells")
+    @MainActor func tablePipes() throws {
+        let md = #"| Left | Right |"# + "\n| --- | --- |\n"
+            + #"| escaped \| pipe | `` a `| b `` |"#
+        let blocks = MarkdownParser.parse(md)
+        let block = try #require(blocks.first)
+        guard case let .table(headers, rows) = block.kind else {
+            Issue.record("Expected a table"); return
+        }
+        #expect(headers == ["Left", "Right"])
+        let row = try #require(rows.first)
+        #expect(row.count == 2)
+        #expect(row.map { String(InlineMarkdown.render($0, codeSize: 12).characters) } ==
+                ["escaped | pipe", "a `| b"])
+    }
+
+    @Test("Markdown image titles never become part of their path")
+    func imageTitles() {
+        let md = #"""
+        ![a](p.png "Title")
+
+        ![](<a b.png> 'Title')
+
+        ![a](p.png)![b](p.png)
+        """#
+        let images = MarkdownParser.parse(md).compactMap { block -> (String, String)? in
+            if case let .image(alt, source) = block.kind { return (alt, source) }
+            return nil
+        }
+        #expect(images.map(\.0) == ["a", ""])
+        #expect(images.map(\.1) == ["p.png", "a b.png"])
+    }
+
+    @Test("Full, collapsed and shortcut references render with the first matching definition")
+    @MainActor func referenceLinks() {
+        let md = """
+        [text][ ReF ] / [text][] / [ref] / [missing] / `[ref]` / [[ref]] / [ref](here.md)
+
+        [ref]: docs/a.md "A title"
+        [TEXT]: <docs/b file.md>
+        [REF]: wrong.md
+        """
+        let output = NoteTextRenderer(bodySize: 16, family: .system, contentWidth: 700)
+            .render(MarkdownParser.parse(md))
+        #expect(output.string == "text / text / ref / [missing] / [ref] / ref / ref")
+        var links: [String] = []
+        output.enumerateAttribute(.link, in: output.fullRange) { value, _, _ in
+            if let url = value as? URL { links.append(url.absoluteString) }
+        }
+        #expect(links == ["docs/a.md", "docs/b%20file.md", "docs/a.md", "folio://wikilink?target=ref", "here.md"])
     }
 }
