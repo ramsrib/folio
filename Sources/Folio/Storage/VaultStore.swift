@@ -49,7 +49,15 @@ final class VaultStore: ObservableObject {
 
     /// Static so the router can ask the same question before a store exists
     /// (`VaultResolver.fileTarget`) — one definition of "a note Folio can open".
-    static let mdExtensions: Set<String> = ["md", "markdown", "mdown", "mkd"]
+    nonisolated private static let defaultMarkdownExtension = "md"
+    nonisolated static let mdExtensions: Set<String> = [defaultMarkdownExtension, "markdown", "mdown", "mkd"]
+    nonisolated private static let preferredMarkdownExtensions =
+        [defaultMarkdownExtension] + mdExtensions.subtracting([defaultMarkdownExtension]).sorted()
+
+    nonisolated private static func markdownExtension(of path: String) -> String? {
+        let ext = (path as NSString).pathExtension
+        return mdExtensions.contains(ext.lowercased()) ? ext : nil
+    }
     /// Dependency/build directories never worth scanning (so pointing a vault at a
     /// code project doesn't crawl node_modules and index package READMEs). Hidden
     /// dirs (.git, .build, .next, .venv, …) are already skipped via skipsHiddenFiles.
@@ -682,16 +690,29 @@ final class VaultStore: ObservableObject {
 
     /// Resolve a wikilink target (basename, path, or with alias/heading) to a file.
     func resolve(_ target: String) -> URL? {
-        let base = normalizeTarget(target)
+        Self.resolve(normalized: normalizeTarget(target), root: vaultURL, noteByName: noteByName)
+    }
+
+    nonisolated private static func resolve(normalized base: String, root: URL?,
+                                            noteByName: [String: [URL]]) -> URL? {
         guard !base.isEmpty else { return nil }
-        if base.contains("/"), let root = vaultURL {
-            let path = base.hasSuffix(".md") ? base : base + ".md"
-            let candidate = root.appendingPathComponent(path)
-            if FileManager.default.fileExists(atPath: candidate.path) { return candidate }
+        let ext = markdownExtension(of: base)
+        if base.contains("/"), let root {
+            let paths = ext == nil ? preferredMarkdownExtensions.map { base + "." + $0 } : [base]
+            for path in paths {
+                let candidate = root.appendingPathComponent(path).standardizedFileURL
+                var isDirectory: ObjCBool = false
+                if FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDirectory),
+                   !isDirectory.boolValue { return candidate }
+            }
         }
-        let key = ((base as NSString).lastPathComponent as NSString)
-            .deletingPathExtension.lowercased()
-        return noteByName[key]?.first
+        let name = (base as NSString).lastPathComponent
+        let key = ext == nil ? name : (name as NSString).deletingPathExtension
+        let matches = noteByName[key.lowercased()] ?? []
+        if let ext {
+            return matches.first { $0.pathExtension.lowercased() == ext.lowercased() }
+        }
+        return matches.first
     }
 
     // MARK: - Open / edit / save
@@ -842,12 +863,14 @@ final class VaultStore: ObservableObject {
     /// Open a wikilink target — navigate if it resolves, else create the note.
     /// `inNewTab` carries a ⌘-click through from the click site.
     func openWikilink(_ target: String, inNewTab: Bool = false) {
-        if let dest = resolve(target) { select(dest, inNewTab: inNewTab); return }
+        if let dest = resolve(target) { _ = selectResolved(dest, inNewTab: inNewTab); return }
         guard let root = vaultURL else { return }
         let base = normalizeTarget(target)
         guard !base.isEmpty else { return }
         let dir = selection?.deletingLastPathComponent() ?? root
-        let fileName = ((base.hasSuffix(".md") ? base : base + ".md") as NSString).lastPathComponent
+        let name = (base as NSString).lastPathComponent
+        let fileName = Self.markdownExtension(of: name) == nil
+            ? name + "." + Self.defaultMarkdownExtension : name
         let url = dir.appendingPathComponent(fileName)
         if !FileManager.default.fileExists(atPath: url.path) {
             try? "# \(base)\n".write(to: url, atomically: true, encoding: .utf8)
@@ -1157,19 +1180,23 @@ final class VaultStore: ObservableObject {
     @discardableResult
     func createNote(named title: String) -> URL? {
         guard let dir = newNoteDirectory() else { return nil }
-        let stripped = title.hasSuffix(".md") ? String(title.dropLast(3)) : title
+        let name = (title as NSString).lastPathComponent.trimmingCharacters(in: .whitespaces)
+        let explicitExtension = Self.markdownExtension(of: name)
+        let ext = explicitExtension ?? Self.defaultMarkdownExtension
         // A switcher query is a note *name*, never a path: keep only the last path
         // component so "../escape" or "sub/dir" can't write outside the vault or
         // into a folder that doesn't exist.
-        let base = (stripped as NSString).lastPathComponent
+        let base = (explicitExtension == nil ? name : (name as NSString).deletingPathExtension)
             .trimmingCharacters(in: .whitespaces)
-        guard !base.isEmpty, base != ".", base != ".." else { return nil }
+        guard !base.isEmpty, base != ".", base != "..",
+              !Self.mdExtensions.contains(String(base.dropFirst()).lowercased()) || !base.hasPrefix(".")
+        else { return nil }
         let fm = FileManager.default
-        var fileName = base + ".md"
+        var fileName = base + "." + ext
         var candidate = dir.appendingPathComponent(fileName)
         var n = 1
         while fm.fileExists(atPath: candidate.path) {
-            n += 1; fileName = "\(base) \(n).md"
+            n += 1; fileName = "\(base) \(n).\(ext)"
             candidate = dir.appendingPathComponent(fileName)
         }
         return createAndOpen(at: candidate) ? candidate : nil
