@@ -61,6 +61,7 @@ struct SettingsView: View {
                 Text(settings.lineBreaks.help)
                     .font(.caption).foregroundStyle(.secondary)
                 Toggle("Show inline title", isOn: $settings.showInlineTitle)
+                Toggle("Load remote images", isOn: $settings.loadRemoteImages)
                 Text("The big page title above a note. The tab already shows the name; turning this off hides the title (rename via the file's context menu instead).")
                     .font(.caption).foregroundStyle(.secondary)
                 Picker("Text rendering", selection: $settings.fontSmoothing) {

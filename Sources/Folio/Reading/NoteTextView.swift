@@ -35,7 +35,8 @@ struct NoteTextView: NSViewRepresentable {
     let paletteShown: Bool
     let scrollRequest: Int?
     let headingsReady: Bool
-    var loadImage: (String) -> NSImage? = { _ in nil }
+    let vaultURL: URL?
+    let loadRemoteImages: Bool
     var onToggleTask: (Int) -> Void = { _ in }
     var onOpenLink: (URL) -> Bool = { _ in false }
     var onConsumedScrollRequest: () -> Void = {}
@@ -130,6 +131,7 @@ struct NoteTextView: NSViewRepresentable {
     static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {
         coordinator.keys.removeMonitor()
         coordinator.memory.detach()
+        coordinator.imageTask?.cancel()
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -145,6 +147,7 @@ struct NoteTextView: NSViewRepresentable {
 
         private var wasActive = true
         private var renderedKey: String?
+        var imageTask: Task<Void, Never>?
         private var findKey: String?
         private var revealKey: String?
         private var findRanges: [NSRange] = []
@@ -160,7 +163,11 @@ struct NoteTextView: NSViewRepresentable {
             let key = "\(config.renderKey)|\(config.bodySize)|\(config.family.rawValue)"
                 + "|\(config.readableWidth)|\(config.noteID?.path ?? "")"
                 + "|\(config.textColor.hashValue)|\(config.secondaryTextColor.hashValue)"
-            guard config.headingsReady, key != renderedKey, let tv = textView else { return }
+            guard config.headingsReady, let tv = textView else { return }
+            guard key != renderedKey else {
+                if imagePolicy != config.loadRemoteImages { reloadImages(config, in: tv) }
+                return
+            }
             renderedKey = key
 
             let renderer = NoteTextRenderer(bodySize: config.bodySize,
@@ -168,13 +175,13 @@ struct NoteTextView: NSViewRepresentable {
                                             contentWidth: config.readableWidth,
                                             textColor: config.textColor,
                                             secondaryTextColor: config.secondaryTextColor,
-                                            loadImage: config.loadImage,
                                             onOpenLink: { [weak self] in self?.parent.onOpenLink($0) ?? false },
                                             onToggleTask: config.onToggleTask)
             let string = renderer.render(config.blocks)
             let selection = tv.string == string.string ? tv.selectedRanges : []
             tv.textStorage?.setAttributedString(string)
             if !selection.isEmpty { tv.selectedRanges = selection }
+            reloadImages(config, in: tv)
             tv.cacheHostedBlocks()
             // The new string carries brand-new hosted blocks; nothing else fires
             // for a re-render that moves neither window, mode, nor scroll offset
@@ -184,6 +191,48 @@ struct NoteTextView: NSViewRepresentable {
             findKey = nil
             revealKey = nil
             findRanges = []
+        }
+
+        private var imagePolicy: Bool?
+
+        private func reloadImages(_ config: NoteTextView, in tv: NoteContentTextView) {
+            imageTask?.cancel()
+            imagePolicy = config.loadRemoteImages
+            guard let storage = tv.textStorage else { return }
+            var images: [NoteImageReference: [NSRange]] = [:]
+            storage.enumerateAttribute(.attachment, in: storage.fullRange) { value, range, _ in
+                guard let image = value as? ScaledImageAttachment else { return }
+                if image.reference.remoteURL != nil, !config.loadRemoteImages {
+                    tv.updateImage(nil, at: range)
+                } else {
+                    images[image.reference, default: []].append(range)
+                }
+            }
+            guard !images.isEmpty else { return }
+            let note = config.noteID
+            let vault = config.vaultURL
+            let remote = config.loadRemoteImages
+            imageTask = Task { [weak tv] in
+                await withTaskGroup(of: (NoteImageReference, CGImage?).self) { group in
+                    var references = images.keys.makeIterator()
+                    func enqueue() {
+                        guard let reference = references.next() else { return }
+                        group.addTask {
+                            let result = await NoteImageLoader.load(reference, noteURL: note, vaultURL: vault,
+                                                                    allowsRemote: remote)
+                            return (reference, result)
+                        }
+                    }
+                    for _ in 0..<4 { enqueue() }
+                    for await (reference, image) in group {
+                        guard !Task.isCancelled else { return }
+                        if let image {
+                            for range in images[reference] ?? [] { tv?.updateImage(image, at: range) }
+                        }
+                        enqueue()
+                    }
+                }
+            }
         }
 
         /// Reading mode came back to the front. Hosted blocks (tables, the
@@ -418,6 +467,17 @@ final class NoteContentTextView: NSTextView {
             return true
         }
         return result.isNull ? nil : result
+    }
+
+    func updateImage(_ image: CGImage?, at range: NSRange) {
+        guard let storage = textStorage, NSMaxRange(range) <= storage.length,
+              let attachment = storage.attribute(.attachment, at: range.location,
+                                                 effectiveRange: nil) as? ScaledImageAttachment,
+              let layout = textLayoutManager, let textRange = layout.textRange(for: range) else { return }
+        attachment.display(image)
+        layout.invalidateLayout(for: textRange)
+        needsLayout = true
+        needsDisplay = true
     }
 
     // MARK: Find

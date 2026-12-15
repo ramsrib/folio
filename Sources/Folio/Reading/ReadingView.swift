@@ -399,19 +399,9 @@ struct ReadingView: View {
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(tint.opacity(0.3)))
     }
 
-    @ViewBuilder
     private func imageView(alt: String, source: String) -> some View {
-        if source.hasPrefix("http"), let url = URL(string: source) {
-            AsyncImage(url: url) { $0.resizable().scaledToFit() } placeholder: { ProgressView() }
-                .frame(maxWidth: 680, maxHeight: 480, alignment: .leading)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        } else if let local = localImage(source) {
-            Image(platform: local).resizable().scaledToFit()
-                .frame(maxWidth: 680, maxHeight: 480, alignment: .leading)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        } else {
-            Label(alt.isEmpty ? source : alt, systemImage: "photo").foregroundStyle(.secondary)
-        }
+        NoteImageRow(reference: NoteImageReference(source, wiki: alt.isEmpty), alt: alt,
+                     note: vault.selection, vault: vault.vaultURL, allowsRemote: settings.loadRemoteImages)
     }
 
     private func tableView(headers: [String], rows: [[String]]) -> some View {
@@ -446,9 +436,38 @@ struct ReadingView: View {
         Typography.headingSize(level, body: body0)
     }
 
-    private func localImage(_ source: String) -> PlatformImage? {
-        NoteImageLoader.load(source, noteURL: vault.selection, vaultURL: vault.vaultURL)
-    }
 
+}
+private struct NoteImageRow: View {
+    let reference: NoteImageReference
+    let alt: String
+    let note: URL?
+    let vault: URL?
+    let allowsRemote: Bool
+    @State private var image: CGImage?
+
+    var body: some View {
+        Group {
+            if allowsRemote, let url = URL(string: reference.path), url.scheme?.lowercased() == "http" {
+                AsyncImage(url: url) { $0.resizable().scaledToFit() } placeholder: { ProgressView() }
+                    .frame(maxWidth: min(reference.width ?? 680, 680), maxHeight: 480, alignment: .leading)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            } else if let image, reference.remoteURL == nil || allowsRemote {
+                Image(decorative: image, scale: 1)
+                    .resizable().scaledToFit()
+                    .frame(maxWidth: min(reference.width ?? 680, 680), maxHeight: 480, alignment: .leading)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .accessibilityLabel(alt.isEmpty ? reference.path : alt)
+            } else {
+                Label(alt.isEmpty ? reference.path : alt, systemImage: "photo").foregroundStyle(.secondary)
+            }
+        }
+        .task(id: "\(reference)|\(note?.path ?? "")|\(allowsRemote)") {
+            image = nil
+            let decoded = await NoteImageLoader.load(reference, noteURL: note, vaultURL: vault,
+                                                     allowsRemote: allowsRemote)
+            if !Task.isCancelled { image = decoded }
+        }
+    }
 }
 #endif

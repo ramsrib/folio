@@ -51,9 +51,8 @@ struct NoteReader: View {
             paletteShown: ui.anyPaletteShown,
             scrollRequest: ui.mode == .read ? vault.scrollRequest : nil,
             headingsReady: ui.mode == .read && renderedNote == vault.selection && renderKey == contentKey,
-            loadImage: { source in
-                NoteImageLoader.load(source, noteURL: vault.selection, vaultURL: vault.vaultURL)
-            },
+            vaultURL: vault.vaultURL,
+            loadRemoteImages: settings.loadRemoteImages,
             onToggleTask: { [note = renderedNote, key = renderKey] index in
                 guard ui.mode == .read, !ui.anyPaletteShown, vault.selection == note, contentKey == key else { return }
                 vault.toggleTask(atContentIndex: index)

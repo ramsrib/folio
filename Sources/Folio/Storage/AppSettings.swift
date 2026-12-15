@@ -107,6 +107,7 @@ final class AppSettings: ObservableObject {
     /// the tab already names the note, so the heading mostly costs vertical
     /// space. It's the rename-in-place affordance too, though, so it stays a
     /// toggle (like Obsidian's "Show inline title") rather than going away.
+    @Published var loadRemoteImages: Bool { didSet { d.set(loadRemoteImages, forKey: kRemoteImages) } }
     @Published var showInlineTitle: Bool { didSet { d.set(showInlineTitle, forKey: kInlineTitle) } }
     @Published var lineBreaks: LineBreakMode { didSet { d.set(lineBreaks.rawValue, forKey: kLineBreakMode) } }
     /// Let the note fill the pane instead of sitting in a measured column. A wide
@@ -136,6 +137,7 @@ final class AppSettings: ObservableObject {
     private let d = UserDefaults.standard
     private let kTheme = "folio.theme", kFont = "folio.readingFont"
     private let kSize = "folio.bodyFontSize", kWidth = "folio.readableWidth"
+    private let kRemoteImages = "folio.load_remote_images"
     private let kInlineTitle = "folio.showInlineTitle"
     private let kSmoothing = "folio.fontSmoothing"
     private let kLineBreaks = "folio.preserveLineBreaks"      // pre-Auto, migrated below
@@ -149,6 +151,7 @@ final class AppSettings: ObservableObject {
         // ~660pt at 17pt body ≈ 70–75 characters per line — the long-form
         // sweet spot (60–75); the old 720 default ran ~85 and read wide.
         readableWidth = d.object(forKey: kWidth) as? Double ?? 660
+        loadRemoteImages = d.object(forKey: kRemoteImages) as? Bool ?? true
         showInlineTitle = d.object(forKey: kInlineTitle) as? Bool ?? false
         // Migration from the old Bool, which defaulted to true. Only `false` is
         // evidence of an actual choice — `true` is indistinguishable from the
