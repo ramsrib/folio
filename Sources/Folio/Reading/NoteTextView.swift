@@ -32,7 +32,9 @@ struct NoteTextView: NSViewRepresentable {
     let isActive: Bool
     @ObservedObject var find: FindModel
     /// Heading anchor to scroll to (outline click / wikilink with `#heading`).
+    let paletteShown: Bool
     let scrollRequest: Int?
+    let headingsReady: Bool
     var loadImage: (String) -> NSImage? = { _ in nil }
     var onToggleTask: (Int) -> Void = { _ in }
     var onOpenLink: (URL) -> Bool = { _ in false }
@@ -81,6 +83,10 @@ struct NoteTextView: NSViewRepresentable {
         // Reuse Reading mode's existing AppKit helpers rather than reimplementing
         // vim scrolling and per-note scroll memory against a new scroll view.
         context.coordinator.keys.scrollView = scroll
+        context.coordinator.keys.canScroll = { [weak coordinator = context.coordinator] in
+            guard let parent = coordinator?.parent else { return false }
+            return KeyboardScroller.canScroll(isActive: parent.isActive, paletteShown: parent.paletteShown)
+        }
         context.coordinator.keys.installMonitor()
         context.coordinator.memory.attach(to: scroll)
 
@@ -99,7 +105,7 @@ struct NoteTextView: NSViewRepresentable {
         tv.findCurrentMatch = findCurrentMatch
         if tv.readableWidth != readableWidth {
             tv.readableWidth = readableWidth
-            tv.applyReadableInset()
+            tv.applyReadableInset(width: readableWidth)
         }
 
         coordinator.render(self)
@@ -107,19 +113,18 @@ struct NoteTextView: NSViewRepresentable {
 
         // A find/outline jump owns the scroll position for this switch; otherwise
         // the note's remembered offset does.
-        coordinator.memory.positionOwnedElsewhere = {
-            (find.active && !find.query.isEmpty) || scrollRequest != nil
-        }
         if coordinator.memory.currentKey != noteID {
+            coordinator.headingOwnsRestore = false
             coordinator.memory.noteChanged(to: noteID)
         }
-
-        coordinator.applyFind(find)
-
-        if let anchor = scrollRequest {
-            coordinator.scrollToAnchor(anchor)
-            DispatchQueue.main.async { onConsumedScrollRequest() }
+        if scrollRequest != nil { coordinator.headingOwnsRestore = true }
+        coordinator.memory.positionOwnedElsewhere = { [weak coordinator] in
+            (find.active && !find.query.isEmpty) || coordinator?.headingOwnsRestore == true
         }
+
+        if headingsReady { coordinator.applyFind(find) }
+
+        coordinator.applyScrollRequest()
     }
 
     static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {
@@ -136,6 +141,7 @@ struct NoteTextView: NSViewRepresentable {
         weak var scrollView: NSScrollView?
         let keys = KeyboardScroller.Coordinator()
         let memory = ScrollMemory.Coordinator()
+        var headingOwnsRestore = false
 
         private var wasActive = true
         private var renderedKey: String?
@@ -152,9 +158,9 @@ struct NoteTextView: NSViewRepresentable {
             // re-render. A light/dark switch does not — those colors are dynamic
             // and re-resolve at draw time.
             let key = "\(config.renderKey)|\(config.bodySize)|\(config.family.rawValue)"
-                + "|\(config.readableWidth)"
+                + "|\(config.readableWidth)|\(config.noteID?.path ?? "")"
                 + "|\(config.textColor.hashValue)|\(config.secondaryTextColor.hashValue)"
-            guard key != renderedKey, let tv = textView else { return }
+            guard config.headingsReady, key != renderedKey, let tv = textView else { return }
             renderedKey = key
 
             let renderer = NoteTextRenderer(bodySize: config.bodySize,
@@ -162,9 +168,13 @@ struct NoteTextView: NSViewRepresentable {
                                             contentWidth: config.readableWidth,
                                             textColor: config.textColor,
                                             secondaryTextColor: config.secondaryTextColor,
-                                            loadImage: config.loadImage)
+                                            loadImage: config.loadImage,
+                                            onOpenLink: { [weak self] in self?.parent.onOpenLink($0) ?? false },
+                                            onToggleTask: config.onToggleTask)
             let string = renderer.render(config.blocks)
+            let selection = tv.string == string.string ? tv.selectedRanges : []
             tv.textStorage?.setAttributedString(string)
+            if !selection.isEmpty { tv.selectedRanges = selection }
             tv.cacheHostedBlocks()
             // The new string carries brand-new hosted blocks; nothing else fires
             // for a re-render that moves neither window, mode, nor scroll offset
@@ -201,7 +211,7 @@ struct NoteTextView: NSViewRepresentable {
             let key = "\(renderedKey ?? "")|\(find.caseSensitive)|\(find.query)"
             if key != findKey {
                 findKey = key
-                findRanges = tv.ranges(of: find.query, options: find.options)
+                findRanges = FindModel.ranges(of: find.query, in: tv.string, options: find.options)
                 tv.highlightFindMatches(findRanges)
                 let count = findRanges.count
                 DispatchQueue.main.async {
@@ -218,6 +228,26 @@ struct NoteTextView: NSViewRepresentable {
         }
 
         // MARK: Anchors
+
+        private var applyingScroll = false
+
+        func applyScrollRequest() {
+            guard let anchor = parent.scrollRequest, parent.headingsReady, !applyingScroll else { return }
+            applyingScroll = true
+            // A cross-note link can update while the old text is still laid out.
+            // Wait until the destination is rendered, then jump after layout.
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.applyingScroll = false
+                guard self.parent.headingsReady, self.parent.scrollRequest == anchor else {
+                    self.applyScrollRequest()
+                    return
+                }
+                self.keys.cancelScroll()
+                self.scrollToAnchor(anchor)
+                self.parent.onConsumedScrollRequest()
+            }
+        }
 
         func scrollToAnchor(_ anchor: Int) {
             guard let tv = textView, let storage = tv.textStorage else { return }
@@ -323,8 +353,7 @@ final class DecoratedLayoutFragment: NSTextLayoutFragment {
             fill(text.insetBy(dx: -10, dy: -8), radius: 10, NSColor.labelColor.withAlphaComponent(0.06))
 
         case let .callout(kind):
-            // Fragments draw on the main thread; the renderer's palette lives there.
-            let tint = MainActor.assumeIsolated { NoteTextRenderer.calloutTint(kind) }
+            let tint = CalloutAppearance.resolve(kind).tint
             let card = text.insetBy(dx: -10, dy: -8)
             fill(card, radius: 10, tint.withAlphaComponent(0.12))
             fill(CGRect(x: card.minX, y: card.minY, width: 3, height: card.height),
@@ -363,39 +392,7 @@ final class NoteContentTextView: NSTextView {
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
-        applyReadableInset()
-    }
-
-    /// Size and center the reading column.
-    ///
-    /// Both the container width *and* the inset are set here, in that order,
-    /// because `widthTracksTextView` would otherwise resize the container from the
-    /// stale inset on every `setFrameSize` and re-wrap the text twice per frame —
-    /// the jitter you get dragging the sidebar. Setting the width ourselves means a
-    /// sidebar slide moves the column without re-wrapping it at all: the width only
-    /// changes once the pane is narrower than the column.
-    func applyReadableInset() {
-        let margin = sideMargin
-        let available = max(bounds.width - margin * 2, 200)
-        let column = min(readableWidth, available)
-        if let container = textContainer, abs(container.size.width - column) > 0.5 {
-            container.size = NSSize(width: column, height: CGFloat.greatestFiniteMagnitude)
-        }
-        // Whole points: a half-pixel inset shifts every glyph off the pixel grid
-        // and makes the text shimmer while the pane animates.
-        let inset = max(margin, ((bounds.width - column) / 2).rounded())
-        if abs(textContainerInset.width - inset) > 0.5 {
-            textContainerInset = NSSize(width: inset, height: textContainerInset.height)
-        }
-    }
-
-    /// In column mode this is just a floor for a pane too narrow to hold the
-    /// column. Full width has no centering to create margins, so it needs a real
-    /// one — scaled to the pane, or the text ends up against the window chrome and
-    /// the scroller on a wide display.
-    private var sideMargin: CGFloat {
-        guard !readableWidth.isFinite else { return 32 }
-        return min(120, max(64, (bounds.width * 0.06).rounded()))
+        applyReadableInset(width: readableWidth)
     }
 
     // MARK: Hosted blocks
@@ -406,7 +403,7 @@ final class NoteContentTextView: NSTextView {
         guard let storage = textStorage else { hostedBlockRanges = []; return }
         var hosted: [NSRange] = []
         storage.enumerateAttribute(.attachment, in: storage.fullRange) { value, range, _ in
-            if value is HostedBlockAttachment { hosted.append(range) }
+            if value is HostedBlockAttachment || value is TaskCheckboxAttachment { hosted.append(range) }
         }
         hostedBlockRanges = hosted
     }
@@ -424,22 +421,6 @@ final class NoteContentTextView: NSTextView {
     }
 
     // MARK: Find
-
-    func ranges(of query: String, options: NSString.CompareOptions) -> [NSRange] {
-        let text = string as NSString
-        guard !query.isEmpty, text.length > 0 else { return [] }
-        var out: [NSRange] = []
-        var searchRange = NSRange(location: 0, length: text.length)
-        while searchRange.length > 0 {
-            let r = text.range(of: query, options: options, range: searchRange)
-            if r.location == NSNotFound { break }
-            out.append(r)
-            let next = r.location + max(r.length, 1)
-            if next >= text.length { break }
-            searchRange = NSRange(location: next, length: text.length - next)
-        }
-        return out
-    }
 
     /// Highlight via *rendering* attributes so the text storage stays untouched —
     /// the same non-destructive approach writing mode uses.
@@ -503,6 +484,25 @@ final class NoteContentTextView: NSTextView {
         super.mouseDown(with: event)
     }
 
+    override func keyDown(with event: NSEvent) {
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if modifiers == .control, event.keyCode == 36 || event.keyCode == 76,
+           let checkbox = checkboxIndex(on: selectedRange()) {
+            if !event.isARepeat { onToggleTask(checkbox) }
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    func checkboxIndex(on selection: NSRange) -> Int? {
+        guard let storage = textStorage, selection.location < storage.length,
+              NSMaxRange(selection) <= storage.length else { return nil }
+        let text = storage.string as NSString
+        let line = text.paragraphRange(for: NSRange(location: selection.location, length: 0))
+        guard NSMaxRange(selection) <= NSMaxRange(line) else { return nil }
+        return storage.attribute(.folioCheckbox, at: line.location, effectiveRange: nil) as? Int
+    }
+
     private func checkboxIndex(at point: NSPoint) -> Int? {
         guard let storage = textStorage, storage.length > 0 else { return nil }
         let index = characterIndexForInsertion(at: point)
@@ -564,14 +564,14 @@ final class NoteContentTextView: NSTextView {
         let viewport = layoutManager.textViewportLayoutController.viewportRange
         for range in hostedBlockRanges {
             guard range.location < storage.length,
-                  let attachment = storage.attribute(.attachment, at: range.location,
-                                                     effectiveRange: nil) as? HostedBlockAttachment,
-                  attachment.liveProvider?.view?.superview == nil,
                   let textRange = layoutManager.textRange(for: range) else { continue }
             // Only blocks the viewport can see: an off-screen block gets its
             // chance when it scrolls in (the scroll observer re-runs this).
             if let viewport, !viewport.intersects(textRange) { continue }
-            layoutManager.invalidateLayout(for: textRange)
+            let attachment = storage.attribute(.attachment, at: range.location, effectiveRange: nil)
+            let provider = (attachment as? HostedBlockAttachment)?.liveProvider
+                ?? (attachment as? TaskCheckboxAttachment)?.liveProvider
+            if provider?.view?.superview == nil { layoutManager.invalidateLayout(for: textRange) }
         }
     }
 

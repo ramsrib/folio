@@ -1,14 +1,24 @@
+import SwiftUI
+
+enum CalloutAppearance {
+    static func resolve(_ kind: String) -> (symbol: String, tint: PlatformColor) {
+        switch kind {
+        case "warning", "caution", "attention": return ("exclamationmark.triangle.fill", .systemOrange)
+        case "danger", "error", "bug":           return ("xmark.octagon.fill", .systemRed)
+        case "success", "check", "done":         return ("checkmark.circle.fill", .systemGreen)
+        case "question", "faq", "help":          return ("questionmark.circle.fill", .systemPurple)
+        case "tip", "hint", "important":        return ("flame.fill", .systemPink)
+        case "quote", "cite":                   return ("quote.opening", .systemGray)
+        default:                                return ("info.circle.fill", .systemBlue)
+        }
+    }
+}
+
 // The block-per-view reader, now iOS-only: macOS reading mode is `NoteReader`,
 // which lays the note out as one selectable text stream (`NoteTextView`). iOS
 // keeps this until it gets the same TextKit treatment.
-#if !os(macOS)
-import SwiftUI
+#if os(iOS)
 import os
-#if canImport(UIKit)
-import UIKit
-#elseif canImport(AppKit)
-import AppKit
-#endif
 
 /// Notion-style fully-rendered, read-(mostly)-only view of the current note.
 /// No syntax symbols — headings, lists, checkboxes, callouts, code, tables,
@@ -26,6 +36,7 @@ struct ReadingView: View {
     // extend across separate Text views — flows over whole stretches of prose.
     // Reading uses the merged variant except while the find bar is active.
     @State private var parsed: [Block] = []
+    @State private var parsedNote: URL?
     @State private var mergedBlocks: [Block] = []
     private var blocks: [Block] { find.active ? parsed : mergedBlocks }
     private var body0: CGFloat { settings.bodyFontSize }
@@ -68,7 +79,7 @@ struct ReadingView: View {
         guard ui.mode == .read else { return .min }
         // Include the line-break preference so toggling it re-parses live.
         return vault.content.count &+ vault.content.hashValue &* 31
-            &+ settings.lineBreaks.rawValue.hashValue
+            &+ settings.lineBreaks.rawValue.hashValue &+ (vault.selection?.hashValue ?? 0)
     }
 
     @ViewBuilder private var blockRows: some View {
@@ -107,18 +118,6 @@ struct ReadingView: View {
                 // reading (word selection), and silently flipping into writing mode
                 // reads as random. Mode changes are explicit only — the toolbar
                 // pencil or ⌘E.
-                // Vim-style j/k/h/l scrolling (macOS only — AppKit-backed). Only
-                // while visible: the view stays mounted behind the editor, and a
-                // hidden scroller must not eat j/k when the editor loses focus.
-                #if os(macOS)
-                .background { if ui.mode == .read { KeyboardScroller() } }
-                // Per-note scroll memory: restore each note's own offset on tab
-                // switch (top for first visits). A find/search jump or heading
-                // scroll owns the position for that switch and wins.
-                .background(ScrollMemory(noteID: vault.selection, positionOwnedElsewhere: {
-                    (find.active && !find.query.isEmpty) || vault.scrollRequest != nil || ui.pendingFind != nil
-                }))
-                #endif
             }
             .task(id: parseTaskID) {
                 guard ui.mode == .read else { return }
@@ -138,19 +137,14 @@ struct ReadingView: View {
                     if Self.parseCache.count > 24 { Self.parseCache.removeAll(keepingCapacity: true) }
                     Self.parseCache[key] = (parsed, mergedBlocks)
                 }
+                parsedNote = vault.selection
                 recomputeMatches(); scrollToCurrent()
+                jumpToHeading(proxy)
                 let us = (ContinuousClock.now - t0).components.attoseconds / 1_000_000_000_000
                 Logger(subsystem: "com.sriramb.folio", category: "perf")
                     .debug("reading parse: \(us)µs (\(parsed.count) blocks)")
             }
-            .onChange(of: vault.scrollRequest) {
-                // Only when visible — mounted-but-hidden must not steal the
-                // request from the editor (which consumes it via its binding).
-                if ui.mode == .read, let req = vault.scrollRequest {
-                    withAnimation(.smooth) { proxy.scrollTo(req, anchor: .top) }
-                    vault.scrollRequest = nil
-                }
-            }
+            .onChange(of: vault.scrollRequest) { jumpToHeading(proxy) }
             .onChange(of: vault.selection) { propsExpanded = false }   // each note opens collapsed
             // `current` is already zeroed by FindModel.query.didSet; don't re-zero
             // it here, so a search jump can set `current` right after `query` and
@@ -166,26 +160,20 @@ struct ReadingView: View {
             }
         }
         .environment(\.openURL, OpenURLAction { url in
-            if url.scheme == "folio", url.host == "wikilink" {
-                let target = URLComponents(url: url, resolvingAgainstBaseURL: false)?
-                    .queryItems?.first(where: { $0.name == "target" })?.value ?? ""
-                #if os(macOS)
-                let newTab = NSApp.currentEvent?.modifierFlags.contains(.command) ?? false
-                #else
-                let newTab = false
-                #endif
-                vault.openWikilink(target, inNewTab: newTab); return .handled
-            }
-            // Relative `[text](docs/plan.md)` links have no scheme (file: links are
-            // the absolute cousins) — the system can't open those (Finder's "-50");
-            // resolve them against the note/vault ourselves.
-            if url.scheme == nil || url.isFileURL {
-                vault.openLocalLink(url.isFileURL ? url.path : url.absoluteString)
-                return .handled
-            }
-            return .systemAction   // http(s), mailto, … → the system
+            DocumentLinkRouter.open(url, in: vault) ? .handled : .systemAction
         })
         .textSelection(.enabled)
+    }
+
+    private func jumpToHeading(_ proxy: ScrollViewProxy) {
+        guard ui.mode == .read, parsedNote == vault.selection, let anchor = vault.scrollRequest else { return }
+        let note = parsedNote
+        Task { @MainActor in
+            // Let SwiftUI install the destination rows before using their anchors.
+            guard vault.selection == note, vault.scrollRequest == anchor else { return }
+            withAnimation(.smooth) { proxy.scrollTo(anchor, anchor: .top) }
+            vault.scrollRequest = nil
+        }
     }
 
     private func anchorID(_ block: Block) -> Int {
@@ -260,15 +248,13 @@ struct ReadingView: View {
     }
 
     private func matchRanges(in attr: AttributedString, query: String) -> [Range<AttributedString.Index>] {
-        guard !query.isEmpty else { return [] }
-        var out: [Range<AttributedString.Index>] = []
-        let options = find.options
-        var start = attr.startIndex
-        while start < attr.endIndex, let r = attr[start..<attr.endIndex].range(of: query, options: options) {
-            out.append(r)
-            start = r.upperBound
+        let text = String(attr.characters)
+        return FindModel.ranges(of: query, in: text, options: find.options).compactMap { match in
+            guard let range = Range(match, in: text),
+                  let lower = AttributedString.Index(range.lowerBound, within: attr),
+                  let upper = AttributedString.Index(range.upperBound, within: attr) else { return nil }
+            return lower..<upper
         }
-        return out
     }
 
     /// Tint every match in a block's text; the current match gets a stronger fill.
@@ -308,7 +294,10 @@ struct ReadingView: View {
 
     private func scrollToCurrent() {
         guard ui.mode == .read else { return }
-        guard find.active, findMatches.indices.contains(find.current) else { return }
+        guard find.active, findMatches.indices.contains(find.current) else {
+            findScroll = nil
+            return
+        }
         findScroll = anchorID(blocks[findMatches[find.current].block])
     }
 
@@ -390,9 +379,10 @@ struct ReadingView: View {
     }
 
     private func calloutView(kind: String, title: String, body: String) -> some View {
-        let (icon, tint) = calloutStyle(kind)
+        let appearance = CalloutAppearance.resolve(kind)
+        let tint = Color(platform: appearance.tint)
         return HStack(alignment: .top, spacing: 10) {
-            Image(systemName: icon).foregroundStyle(tint)
+            Image(systemName: appearance.symbol).foregroundStyle(tint)
                 .font(.system(size: body0 * 0.94, weight: .semibold))
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.system(size: body0 * Typography.callout, weight: .semibold))
@@ -460,16 +450,5 @@ struct ReadingView: View {
         NoteImageLoader.load(source, noteURL: vault.selection, vaultURL: vault.vaultURL)
     }
 
-    private func calloutStyle(_ kind: String) -> (String, Color) {
-        switch kind {
-        case "warning", "caution", "attention": return ("exclamationmark.triangle.fill", .orange)
-        case "danger", "error", "bug":          return ("xmark.octagon.fill", .red)
-        case "success", "check", "done":        return ("checkmark.circle.fill", .green)
-        case "question", "faq", "help":         return ("questionmark.circle.fill", .purple)
-        case "tip", "hint", "important":        return ("flame.fill", .pink)
-        case "quote", "cite":                   return ("quote.opening", .gray)
-        default:                                 return ("info.circle.fill", .blue)
-        }
-    }
 }
 #endif

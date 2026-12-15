@@ -46,8 +46,9 @@ struct NoteTextRenderer {
     /// Body and dimmed text, from the theme — Paper's dark side warms both.
     var textColor: NSColor = .labelColor
     var secondaryTextColor: NSColor = .secondaryLabelColor
-    /// Resolves a relative image path against the note/vault.
     var loadImage: (String) -> NSImage? = { _ in nil }
+    var onOpenLink: (URL) -> Bool = { _ in false }
+    var onToggleTask: (Int) -> Void = { _ in }
 
     private var lineSpacing: CGFloat { bodySize * Typography.lineSpacing }
     private var blockSpacing: CGFloat { bodySize * Typography.blockSpacing }
@@ -119,13 +120,13 @@ struct NoteTextRenderer {
 
     private func heading(_ level: Int, _ text: String, _ anchor: Int, isFirst: Bool) -> NSAttributedString {
         let size = Typography.headingSize(level, body: bodySize)
-        let font = family.nsFont(size: size, weight: level <= 2 ? .bold : .semibold)
+        let font = Typography.headingFont(level, body: bodySize, family: family)
         let attr = inline(text, font: font)
         attr.addAttributes([
             .kern: Typography.tracking(forSize: size),
             .folioAnchor: anchor,
             .paragraphStyle: style { s in
-                s.lineSpacing = size * Typography.headingLineSpacing
+                s.lineSpacing = Typography.headingLeading(level, body: bodySize)
                 s.paragraphSpacingBefore = isFirst
                     ? 0 : bodySize * Typography.headingTopPadding(level: level)
             },
@@ -151,22 +152,17 @@ struct NoteTextRenderer {
     }
 
     private func task(checked: Bool, indent: Int, text: String, checkboxIndex: Int) -> NSAttributedString {
-        let symbol = checked ? "checkmark.square.fill" : "square"
-        let tint: NSColor = checked ? .controlAccentColor : secondaryTextColor
-        let out = NSMutableAttributedString()
-        if let box = symbolAttachment(symbol, size: bodySize * 0.94, tint: tint) {
-            out.append(box)
-        } else {
-            out.append(NSAttributedString(string: checked ? "☑" : "☐", attributes: [.font: body]))
+        let label = inline(text, font: body)
+        let box = TaskCheckboxAttachment(label: label.string, checked: checked,
+                                         size: bodySize * 0.94, tint: secondaryTextColor) {
+            onToggleTask(checkboxIndex)
         }
-        // The checkbox character carries the click target, and copies as what
-        // it looks like rather than as an object-replacement character.
+        let out = NSMutableAttributedString(attachment: box)
+        // The checkbox character carries the click target and its copy text.
         out.addAttributes([.folioCheckbox: checkboxIndex,
-                           .folioSource: checked ? "☑" : "☐"],
-                          range: NSRange(location: 0, length: out.length))
+                           .folioSource: checked ? "☑" : "☐"], range: out.fullRange)
         out.append(NSAttributedString(string: "\t", attributes: [.font: body]))
 
-        let label = inline(text, font: body)
         if checked {
             label.addAttributes([
                 .strikethroughStyle: NSUnderlineStyle.single.rawValue,
@@ -195,8 +191,8 @@ struct NoteTextRenderer {
     private func callout(kind: String, title: String, body bodyText: String) -> NSAttributedString {
         let size = bodySize * Typography.callout
         let out = NSMutableAttributedString()
-        if let icon = symbolAttachment(NoteTextRenderer.calloutSymbol(kind), size: size,
-                                       tint: NoteTextRenderer.calloutTint(kind)) {
+        if let icon = symbolAttachment(CalloutAppearance.resolve(kind).symbol, size: size,
+                                       tint: CalloutAppearance.resolve(kind).tint) {
             let marked = NSMutableAttributedString(attributedString: icon)
             marked.addAttribute(.folioSource, value: "", range: marked.fullRange)   // pure decoration
             out.append(marked)
@@ -292,7 +288,8 @@ struct NoteTextRenderer {
     private func hosted<V: View>(_ view: V, measuring: AnyView? = nil, source: String) -> NSAttributedString {
         let attachment = HostedBlockAttachment(rootView: AnyView(view),
                                                measureView: measuring,
-                                               width: contentWidth)
+                                               width: contentWidth,
+                                               onOpenLink: onOpenLink)
         let out = NSMutableAttributedString(attachment: attachment)
         out.addAttributes([
             .folioSource: source,
@@ -377,37 +374,77 @@ struct NoteTextRenderer {
         return NSAttributedString(attachment: attachment)
     }
 
-    // MARK: Callout vocabulary (mirrors the SwiftUI reader)
-
-    static func calloutSymbol(_ kind: String) -> String {
-        switch kind {
-        case "warning", "caution", "attention": return "exclamationmark.triangle.fill"
-        case "danger", "error", "bug":          return "xmark.octagon.fill"
-        case "success", "check", "done":        return "checkmark.circle.fill"
-        case "question", "faq", "help":         return "questionmark.circle.fill"
-        case "tip", "hint", "important":        return "flame.fill"
-        case "quote", "cite":                   return "quote.opening"
-        default:                                return "info.circle.fill"
-        }
-    }
-
-    static func calloutTint(_ kind: String) -> NSColor {
-        switch kind {
-        case "warning", "caution", "attention": return .systemOrange
-        case "danger", "error", "bug":          return .systemRed
-        case "success", "check", "done":        return .systemGreen
-        case "question", "faq", "help":         return .systemPurple
-        case "tip", "hint", "important":        return .systemPink
-        case "quote", "cite":                   return .systemGray
-        default:                                return .systemBlue
-        }
-    }
 }
 
 // MARK: - Plumbing
 
 extension NSAttributedString {
     var fullRange: NSRange { NSRange(location: 0, length: length) }
+}
+
+/// A native checkbox gives assistive technology a label, value and press action.
+final class TaskCheckboxAttachment: NSTextAttachment {
+    let label: String
+    let checked: Bool
+    let toggle: () -> Void
+    weak var liveProvider: NSTextAttachmentViewProvider?
+
+    init(label: String, checked: Bool, size: CGFloat, tint: NSColor, toggle: @escaping () -> Void) {
+        self.label = label.isEmpty ? "Task" : label
+        self.checked = checked
+        self.toggle = toggle
+        super.init(data: nil, ofType: nil)
+        allowsTextAttachmentView = true
+
+        let symbol = checked ? "checkmark.square.fill" : "square"
+        let state = checked ? "Checked" : "Unchecked"
+        let configuration = NSImage.SymbolConfiguration(pointSize: size, weight: .semibold)
+            .applying(.init(paletteColors: [checked ? .controlAccentColor : tint]))
+        image = NSImage(systemSymbolName: symbol, accessibilityDescription: "\(self.label), \(state)")?
+            .withSymbolConfiguration(configuration)
+        let width = max(16, size)
+        bounds = NSRect(x: 0, y: -size * 0.15, width: width, height: width)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func viewProvider(for parentView: NSView?, location: NSTextLocation,
+                               textContainer: NSTextContainer?) -> NSTextAttachmentViewProvider? {
+        let provider = TaskCheckboxViewProvider(textAttachment: self, parentView: parentView,
+                                                textLayoutManager: textContainer?.textLayoutManager,
+                                                location: location)
+        liveProvider = provider
+        return provider
+    }
+}
+
+private final class TaskCheckboxViewProvider: NSTextAttachmentViewProvider {
+    override func loadView() {
+        guard let checkbox = textAttachment as? TaskCheckboxAttachment else { return }
+        let button = ReaderTaskButton(checkboxWithTitle: "", target: self, action: #selector(toggle))
+        button.state = checkbox.checked ? .on : .off
+        button.controlSize = .small
+        button.refusesFirstResponder = true
+        button.setAccessibilityRole(.checkBox)
+        button.setAccessibilityLabel(checkbox.label)
+        button.setAccessibilityValue(NSNumber(value: checkbox.checked ? 1 : 0))
+        view = button
+    }
+
+    @objc private func toggle(_ sender: NSButton) {
+        guard let checkbox = textAttachment as? TaskCheckboxAttachment else { return }
+        // Keep the displayed state tied to the note, including on read-only tabs.
+        sender.state = checkbox.checked ? .on : .off
+        checkbox.toggle()
+    }
+}
+
+private final class ReaderTaskButton: NSButton {
+    override func accessibilityPerformPress() -> Bool {
+        guard isEnabled else { return false }
+        performClick(nil)
+        return true
+    }
 }
 
 /// An image that fits the column it lands in, measured at layout time rather than

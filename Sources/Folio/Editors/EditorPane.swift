@@ -156,9 +156,9 @@ struct EditorPane: View {
                     text: $vault.content,
                     scrollTo: $vault.scrollRequest,
                     onChange: { vault.contentEdited() },
-                    resolveWikilink: { vault.resolve($0) != nil },
+                    resolveWikilink: { $0.hasPrefix("#") || vault.resolve($0) != nil },
                     noteNames: { vault.allNoteNames },
-                    onOpenLink: openLink,
+                    onOpenLink: openEditorLink,
                     previewForLink: previewForLink,
                     // Esc is the exit ramp: close the find bar if it's open,
                     // otherwise return home to reading.
@@ -205,35 +205,19 @@ struct EditorPane: View {
         .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
     }
 
-    /// Route a clicked link: `folio://wikilink?target=…` navigates/creates;
-    /// http(s) opens in the browser.
-    private func openLink(_ url: URL) -> Bool {
-        if url.scheme == "folio", url.host == "wikilink" {
-            let target = URLComponents(url: url, resolvingAgainstBaseURL: false)?
-                .queryItems?.first(where: { $0.name == "target" })?.value ?? ""
-            // ⌘-click a wikilink → open in a new tab.
-            let newTab = NSApp.currentEvent?.modifierFlags.contains(.command) ?? false
-            vault.openWikilink(target, inNewTab: newTab)
-            return true
-        }
-        if url.scheme == "http" || url.scheme == "https" {
-            NSWorkspace.shared.open(url)
-            return true
-        }
-        // Relative/file links — resolve against the note/vault (see openLocalLink).
-        if url.scheme == nil || url.isFileURL {
-            vault.openLocalLink(url.isFileURL ? url.path : url.absoluteString)
-            return true
-        }
-        return false
+    private func openEditorLink(_ url: URL) -> Bool {
+        let previous = vault.selection
+        let handled = DocumentLinkRouter.open(url, in: vault)
+        // Cross-note links normally land in Reading mode. Switch before the
+        // editor can consume the destination's heading request.
+        if vault.selection != previous, !vault.openInEditMode { ui.mode = .read }
+        return handled
     }
 
     /// Peek text for a hovered wikilink: the first ~800 chars of the target note.
     private func previewForLink(_ url: URL) -> String? {
-        guard url.scheme == "folio", url.host == "wikilink" else { return nil }
-        let target = URLComponents(url: url, resolvingAgainstBaseURL: false)?
-            .queryItems?.first(where: { $0.name == "target" })?.value ?? ""
-        guard let dest = vault.resolve(target),
+        guard let link = DocumentLinkRouter.wikilink(url),
+              let dest = vault.resolve(link.path),
               let text = try? String(contentsOf: dest, encoding: .utf8) else { return nil }
         return String(text.prefix(800))
     }
