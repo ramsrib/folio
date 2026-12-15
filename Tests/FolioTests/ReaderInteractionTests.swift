@@ -56,9 +56,41 @@ struct ReaderInteractionTests {
                                                                  effectiveRange: nil) as? HostedBlockAttachment)
                 attachment.openURL(URL(string: "Other%20%231.md#setup")!)
                 #expect(store.selection == other)
-                #expect(store.scrollRequest == (store.content as NSString).range(of: "## Setup").location)
+                #expect(store.scrollRequest == (store.content as NSString).range(of: "## Setup", options: .backwards).location)
             }
         }
+    }
+
+    @Test("A heading request waits until the destination text is rendered")
+    func waitsForDestination() async {
+        let content = "Intro\n\n## Setup"
+        let note = URL(fileURLWithPath: "/vault/other.md")
+        var consumed = 0
+        func config(ready: Bool) -> NoteTextView {
+            NoteTextView(blocks: MarkdownParser.parse(content), renderKey: content,
+                         bodySize: 17, family: .system, readableWidth: 660, background: .textBackgroundColor,
+                         selectionHighlight: nil, textColor: .labelColor, secondaryTextColor: .secondaryLabelColor,
+                         findMatch: Highlight(background: .yellow), findCurrentMatch: Highlight(background: .orange),
+                         noteID: note, isActive: true, find: FindModel(), paletteShown: false,
+                         scrollRequest: 7, headingsReady: ready, vaultURL: nil, loadRemoteImages: false,
+                         onConsumedScrollRequest: { consumed += 1 })
+        }
+
+        let pending = config(ready: false)
+        let coordinator = pending.makeCoordinator()
+        let view = NoteContentTextView(usingTextLayoutManager: true)
+        coordinator.textView = view
+        coordinator.applyScrollRequest()
+        await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+        #expect(consumed == 0)
+
+        let destination = config(ready: true)
+        coordinator.parent = destination
+        coordinator.render(destination)
+        coordinator.applyScrollRequest()
+        await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+        #expect(consumed == 1)
+        #expect(view.string.contains("Setup"))
     }
 
     @Test("Reader keys pass through while writing or a palette is open")
