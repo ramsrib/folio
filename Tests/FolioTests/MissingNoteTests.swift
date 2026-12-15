@@ -22,8 +22,8 @@ struct MissingNoteTests {
     /// so tests don't inherit each other's session — or the developer's real one.
     static func vault() -> URL {
         _ = NSApplication.shared
-        for key in ["folio.recentVaults", "folio.openVaults", "folio.vaultPath",
-                    "folio.tabsByVault", "folio.activeByVault", "folio.recentsByVault"] {
+        for key in [FolioDefaults.recentVaults.key, FolioDefaults.openVaults.key, FolioDefaults.vaultPath.key,
+                    FolioDefaults.tabsByVault.key, FolioDefaults.activeByVault.key, FolioDefaults.recentsByVault.key] {
             UserDefaults.standard.removeObject(forKey: key)
         }
         let root = URL(fileURLWithPath: NSTemporaryDirectory())

@@ -47,12 +47,6 @@ final class VaultStore: ObservableObject {
 
     var allNoteNames: [String] { files.map(\.name) }
 
-    private let vaultPathKey = "folio.vaultPath"
-    private let bookmarkKey = "folio.vaultBookmark"   // iOS: security-scoped bookmark
-    private let tabsKey = "folio.tabsByVault"      // [vaultPath: [filePath]]
-    private let activeKey = "folio.activeByVault"  // [vaultPath: filePath]
-    private let recentKey = "folio.recentVaults"   // [vaultPath]
-    private let recentFilesKey = "folio.recentsByVault"  // [vaultPath: [filePath]]
     /// Static so the router can ask the same question before a store exists
     /// (`VaultResolver.fileTarget`) — one definition of "a note Folio can open".
     static let mdExtensions: Set<String> = ["md", "markdown", "mdown", "mkd"]
@@ -123,8 +117,8 @@ final class VaultStore: ObservableObject {
     ///   last open" — the launch case, and what a plain ⌘N gets.
     init(vault: URL? = nil) {
         requestedVault = vault
-        recentVaults = (UserDefaults.standard.array(forKey: recentKey) as? [String] ?? [])
-            .map { URL(fileURLWithPath: $0) }
+        FolioDefaults.migrate()
+        recentVaults = VaultResolver.recentVaultURLs
     }
 
     /// Load the vault this window was created for. Call once, after the window
@@ -160,12 +154,12 @@ final class VaultStore: ObservableObject {
         if let previous = vaultURL { VaultSession.closed(VaultRef(previous)) }
         vaultURL = url
         VaultSession.opened(VaultRef(url))
-        UserDefaults.standard.set(url.path, forKey: vaultPathKey)
+        UserDefaults.standard.set(url.path, forKey: FolioDefaults.vaultPath.key)
         #if canImport(UIKit) && !targetEnvironment(macCatalyst)
         // iOS: persist a security-scoped bookmark so we can reopen the (often
         // iCloud Drive) folder across launches without re-prompting.
         if let data = try? url.bookmarkData() {
-            UserDefaults.standard.set(data, forKey: bookmarkKey)
+            UserDefaults.standard.set(data, forKey: FolioDefaults.vaultBookmark.key)
         }
         #endif
         addRecent(url)
@@ -183,18 +177,18 @@ final class VaultStore: ObservableObject {
         recentVaults.removeAll { $0.path == url.path }
         recentVaults.insert(url, at: 0)
         recentVaults = Array(recentVaults.prefix(10)).filter { FileManager.default.fileExists(atPath: $0.path) }
-        UserDefaults.standard.set(recentVaults.map(\.path), forKey: recentKey)
+        UserDefaults.standard.set(recentVaults.map(\.path), forKey: FolioDefaults.recentVaults.key)
     }
 
     func clearRecentVaults() {
         recentVaults = []
-        UserDefaults.standard.removeObject(forKey: recentKey)
+        UserDefaults.standard.removeObject(forKey: FolioDefaults.recentVaults.key)
     }
 
     private func restoreVault() {
         #if canImport(UIKit) && !targetEnvironment(macCatalyst)
         // iOS: resolve the security-scoped bookmark and begin access before reading.
-        guard let data = UserDefaults.standard.data(forKey: bookmarkKey) else { return }
+        guard let data = UserDefaults.standard.data(forKey: FolioDefaults.vaultBookmark.key) else { return }
         var stale = false
         guard let url = try? URL(resolvingBookmarkData: data, bookmarkDataIsStale: &stale) else { return }
         _ = url.startAccessingSecurityScopedResource()
@@ -205,7 +199,7 @@ final class VaultStore: ObservableObject {
         startWatching()           // no-op on iOS
         restoreSession()
         #else
-        guard let path = UserDefaults.standard.string(forKey: vaultPathKey) else { return }
+        guard let path = UserDefaults.standard.string(forKey: FolioDefaults.vaultPath.key) else { return }
         let url = URL(fileURLWithPath: path, isDirectory: true)
         guard FileManager.default.fileExists(atPath: url.path) else { return }
         vaultURL = url
@@ -222,37 +216,63 @@ final class VaultStore: ObservableObject {
     /// Restore the tabs + active note saved for this vault.
     private func restoreSession() {
         guard let root = vaultURL else { return }
+        let key = VaultRef(root).path
         let byPath = Dictionary(files.map { ($0.id.path, $0.id) }, uniquingKeysWith: { a, _ in a })
-        let savedTabs = (UserDefaults.standard.dictionary(forKey: tabsKey) as? [String: [String]])?[root.path] ?? []
-        openTabs = savedTabs.compactMap { byPath[$0] }
-        // Restore recency (drop entries whose file no longer exists) so the quick
-        // switcher's empty-state list survives relaunches.
-        let savedRecents = (UserDefaults.standard.dictionary(forKey: recentFilesKey) as? [String: [String]])?[root.path] ?? []
-        recentFiles = savedRecents.compactMap { byPath[$0] }
-        let activePath = (UserDefaults.standard.dictionary(forKey: activeKey) as? [String: String])?[root.path]
-        if let activePath, let active = byPath[activePath] {
+        var resolvedPaths: [String: URL]?
+        func indexedURL(_ path: String) -> URL? {
+            if let url = byPath[path] { return url }
+            // Old sessions can also spell the note paths through the vault alias.
+            if resolvedPaths == nil {
+                resolvedPaths = Dictionary(files.map { (VaultRef($0.id).path, $0.id) },
+                                           uniquingKeysWith: { a, _ in a })
+            }
+            return VaultRef(path: path).flatMap { resolvedPaths?[$0.path] }
+        }
+
+        let savedTabs: [String] = restoreSessionValue(.tabsByVault, root: root, key: key) ?? []
+        openTabs = savedTabs.compactMap(indexedURL)
+        // Drop entries whose files no longer exist, as with restored tabs.
+        let savedRecents: [String] = restoreSessionValue(.recentsByVault, root: root, key: key) ?? []
+        recentFiles = savedRecents.compactMap(indexedURL)
+        let activePath: String? = restoreSessionValue(.activeByVault, root: root, key: key)
+        if let active = activePath.flatMap(indexedURL) {
             select(active)
         } else if let first = openTabs.first {
             select(first)
         }
     }
 
+    private func restoreSessionValue<Value>(_ setting: FolioDefaults, root: URL, key: String) -> Value? {
+        let defaults = UserDefaults.standard
+        var values = defaults.dictionary(forKey: setting.key) as? [String: Value] ?? [:]
+        if let value = values[key] { return value }
+        // A relaunch can arrive via the real path even if it saved via a symlink.
+        let legacyKey = values[root.path] != nil ? root.path : values.keys.sorted().first {
+            VaultRef(path: $0)?.path == key
+        }
+        guard let legacyKey, let value = values.removeValue(forKey: legacyKey) else { return nil }
+        values[key] = value
+        defaults.set(values, forKey: setting.key)
+        return value
+    }
+
     private func persistSession() {
         pruneContentCache()
         guard let root = vaultURL else { return }
-        var tabs = UserDefaults.standard.dictionary(forKey: tabsKey) as? [String: [String]] ?? [:]
-        tabs[root.path] = openTabs.map(\.path)
-        UserDefaults.standard.set(tabs, forKey: tabsKey)
-        var active = UserDefaults.standard.dictionary(forKey: activeKey) as? [String: String] ?? [:]
-        active[root.path] = selection?.path
-        UserDefaults.standard.set(active, forKey: activeKey)
+        let key = VaultRef(root).path
+        var tabs = UserDefaults.standard.dictionary(forKey: FolioDefaults.tabsByVault.key) as? [String: [String]] ?? [:]
+        tabs[key] = openTabs.map(\.path)
+        UserDefaults.standard.set(tabs, forKey: FolioDefaults.tabsByVault.key)
+        var active = UserDefaults.standard.dictionary(forKey: FolioDefaults.activeByVault.key) as? [String: String] ?? [:]
+        active[key] = selection?.path
+        UserDefaults.standard.set(active, forKey: FolioDefaults.activeByVault.key)
     }
 
     private func persistRecents() {
         guard let root = vaultURL else { return }
-        var all = UserDefaults.standard.dictionary(forKey: recentFilesKey) as? [String: [String]] ?? [:]
-        all[root.path] = recentFiles.map(\.path)
-        UserDefaults.standard.set(all, forKey: recentFilesKey)
+        var all = UserDefaults.standard.dictionary(forKey: FolioDefaults.recentsByVault.key) as? [String: [String]] ?? [:]
+        all[VaultRef(root).path] = recentFiles.map(\.path)
+        UserDefaults.standard.set(all, forKey: FolioDefaults.recentsByVault.key)
     }
 
     /// Close a tab; if it was active, activate a neighbor (or clear if last).
@@ -575,13 +595,17 @@ final class VaultStore: ObservableObject {
 
     private func buildTree(_ dir: URL, root: URL, flat: inout [MarkdownFile]) -> [VaultNode] {
         let fm = FileManager.default
+        // Foundation won't enumerate a symlink itself. Keep the vault's original
+        // path in the index after listing the root through its resolved path.
+        let listingURL = dir == root ? dir.resolvingSymlinksInPath() : dir
         guard let entries = try? fm.contentsOfDirectory(
-            at: dir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])
+            at: listingURL, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])
         else { return [] }
 
         var nodes: [VaultNode] = []
-        for url in entries {
-            let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+        for entry in entries {
+            let isDir = (try? entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            let url = dir.appendingPathComponent(entry.lastPathComponent, isDirectory: isDir)
             if isDir {
                 if ignoredDirs.contains(url.lastPathComponent) { continue }   // skip node_modules etc.
                 let children = buildTree(url, root: root, flat: &flat)
@@ -906,19 +930,15 @@ final class VaultStore: ObservableObject {
         // (e.g. ~/Projects/vapi/dev → vapi-ops) must still claim a file addressed
         // by its real path, and vice versa — otherwise we'd fall through to tier 3
         // and open a duplicate vault for the same folder.
-        let resolved = url.resolvingSymlinksInPath().path
+        let resolved = VaultRef(url).path
 
         // 1. Already inside the current vault → just select it.
-        if let root = vaultURL,
-           resolved.hasPrefix(root.standardizedFileURL.resolvingSymlinksInPath().path + "/") {
+        if let root = vaultURL, VaultRef(root).contains(resolved) {
             if !selectResolved(url) { beep() }
             return
         }
-        // 2. Inside a recent vault (deepest matching prefix wins, so a nested vault
-        //    beats its parent) → switch to that vault, then select.
-        if let host = recentVaults
-            .filter({ resolved.hasPrefix($0.standardizedFileURL.resolvingSymlinksInPath().path + "/") })
-            .max(by: { $0.standardizedFileURL.path.count < $1.standardizedFileURL.path.count }) {
+        // 2. Inside a recent vault → switch to the deepest match, then select.
+        if let host = VaultResolver.deepestVault(containing: url, among: recentVaults) {
             setVault(host)
             if !selectResolved(url) { beep() }
             return
@@ -939,8 +959,8 @@ final class VaultStore: ObservableObject {
     @discardableResult
     private func selectResolved(_ url: URL, inNewTab: Bool = true) -> Bool {
         if files.contains(where: { $0.id == url }) { select(url, inNewTab: inNewTab); return true }
-        let resolved = url.resolvingSymlinksInPath().path
-        if let match = files.first(where: { $0.id.resolvingSymlinksInPath().path == resolved }) {
+        let resolved = VaultRef(url).path
+        if let match = files.first(where: { VaultRef($0.id).path == resolved }) {
             select(match.id, inNewTab: inNewTab); return true
         }
         return false

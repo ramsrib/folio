@@ -70,14 +70,15 @@ final class WindowCoordinator {
     var openWindowAction: (() -> Void)?
 
     init() {
+        FolioDefaults.migrate()
         // Seed from the previous session; migrate the pre-multi-window key.
         var session = VaultSession.openVaults
         // One-shot: gating on an empty session alone would re-fire on any launch
         // where nothing was open, resurrecting whatever vault was last touched.
-        let migrationKey = "folio.didMigrateSingleVault"
+        let migrationKey = FolioDefaults.didMigrateSingleVault.key
         if session.isEmpty, !UserDefaults.standard.bool(forKey: migrationKey) {
             UserDefaults.standard.set(true, forKey: migrationKey)
-            if let legacy = VaultRef(path: UserDefaults.standard.string(forKey: "folio.vaultPath")),
+            if let legacy = VaultRef(path: UserDefaults.standard.string(forKey: FolioDefaults.vaultPath.key)),
                legacy.exists {
                 session = [legacy]
             }
@@ -158,7 +159,7 @@ final class WindowCoordinator {
     /// before SwiftUI placed the window, which then moved it anyway. Saving here
     /// and restoring through `defaultWindowPlacement` puts the window where it
     /// was before it is first shown.
-    private static func frameKey(_ ref: VaultRef) -> String { "folio.windowFrame:\(ref.path)" }
+    private static let framesKey = FolioDefaults.windowFramesByVault.key
 
     private func saveFrame(of window: NSWindow) {
         guard let entry = entries.first(where: { $0.window === window }),
@@ -176,7 +177,9 @@ final class WindowCoordinator {
         // saves once, at its end.
         guard !window.inLiveResize, !window.styleMask.contains(.fullScreen),
               !window.isMiniaturized else { return }
-        UserDefaults.standard.set(NSStringFromRect(window.frame), forKey: Self.frameKey(ref))
+        var frames = UserDefaults.standard.dictionary(forKey: Self.framesKey) as? [String: String] ?? [:]
+        frames[ref.path] = NSStringFromRect(window.frame)
+        UserDefaults.standard.set(frames, forKey: Self.framesKey)
     }
 
     /// Where the window being born should go: its vault's saved frame, if that
@@ -188,7 +191,7 @@ final class WindowCoordinator {
         // this one, least of all when the fallback below rejects the frame.
         if let ref = placingVault { placedFrames[ref] = nil }
         guard let ref = placingVault,
-              let saved = UserDefaults.standard.string(forKey: Self.frameKey(ref)) else { return nil }
+              let saved = UserDefaults.standard.dictionary(forKey: Self.framesKey)?[ref.path] as? String else { return nil }
         let frame = NSRectFromString(saved)
         // Enough of it on some screen to grab the title bar and drag it back.
         guard frame.width > 0, frame.height > 0,

@@ -34,8 +34,8 @@ struct VaultStoreiOSTests {
         }
         deinit {
             try? FileManager.default.removeItem(at: root)
-            for key in ["folio.vaultBookmark", "folio.vaultPath", "folio.openVaults", "folio.recentVaults",
-                        "folio.tabsByVault", "folio.activeByVault", "folio.recentsByVault"] {
+            for key in [FolioDefaults.vaultBookmark.key, FolioDefaults.vaultPath.key, FolioDefaults.openVaults.key, FolioDefaults.recentVaults.key,
+                        FolioDefaults.tabsByVault.key, FolioDefaults.activeByVault.key, FolioDefaults.recentsByVault.key] {
                 UserDefaults.standard.removeObject(forKey: key)
             }
         }
@@ -164,7 +164,7 @@ struct VaultStoreiOSTests {
         let v = try sampleVault()
         VaultStore().setVault(v.root)
 
-        let data = try #require(UserDefaults.standard.data(forKey: "folio.vaultBookmark"))
+        let data = try #require(UserDefaults.standard.data(forKey: FolioDefaults.vaultBookmark.key))
         var stale = false
         let resolved = try URL(resolvingBookmarkData: data, bookmarkDataIsStale: &stale)
         #expect(resolved.resolvingSymlinksInPath().path == v.root.resolvingSymlinksInPath().path)

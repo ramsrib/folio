@@ -99,20 +99,20 @@ struct Highlight {
 /// User-facing appearance settings, persisted to UserDefaults and applied live.
 @MainActor
 final class AppSettings: ObservableObject {
-    @Published var theme: AppTheme { didSet { d.set(theme.rawValue, forKey: kTheme) } }
-    @Published var readingFont: ReadingFont { didSet { d.set(readingFont.rawValue, forKey: kFont) } }
-    @Published var bodyFontSize: Double { didSet { d.set(bodyFontSize, forKey: kSize) } }
-    @Published var readableWidth: Double { didSet { d.set(readableWidth, forKey: kWidth) } }
+    @Published var theme: AppTheme { didSet { d.set(theme.rawValue, forKey: FolioDefaults.theme.key) } }
+    @Published var readingFont: ReadingFont { didSet { d.set(readingFont.rawValue, forKey: FolioDefaults.readingFont.key) } }
+    @Published var bodyFontSize: Double { didSet { d.set(bodyFontSize, forKey: FolioDefaults.bodyFontSize.key) } }
+    @Published var readableWidth: Double { didSet { d.set(readableWidth, forKey: FolioDefaults.readableWidth.key) } }
     /// The big Notion-style page title at the top of a note. Off by default —
     /// the tab already names the note, so the heading mostly costs vertical
     /// space. It's the rename-in-place affordance too, though, so it stays a
     /// toggle (like Obsidian's "Show inline title") rather than going away.
-    @Published var showInlineTitle: Bool { didSet { d.set(showInlineTitle, forKey: kInlineTitle) } }
-    @Published var lineBreaks: LineBreakMode { didSet { d.set(lineBreaks.rawValue, forKey: kLineBreakMode) } }
+    @Published var showInlineTitle: Bool { didSet { d.set(showInlineTitle, forKey: FolioDefaults.showInlineTitle.key) } }
+    @Published var lineBreaks: LineBreakMode { didSet { d.set(lineBreaks.rawValue, forKey: FolioDefaults.lineBreaks.key) } }
     /// Let the note fill the pane instead of sitting in a measured column. A wide
     /// window trades reading measure for less scrolling — worth having as a choice
     /// rather than a fixed answer.
-    @Published var fullWidth: Bool { didSet { d.set(fullWidth, forKey: kFullWidth) } }
+    @Published var fullWidth: Bool { didSet { d.set(fullWidth, forKey: FolioDefaults.fullWidth.key) } }
 
     /// Width the note should occupy, or `.infinity` for full width — every
     /// consumer clamps this against its own bounds, so "unbounded" reads as "as
@@ -124,7 +124,7 @@ final class AppSettings: ObservableObject {
     /// launch, so changes take effect on next launch (the settings row says so).
     @Published var fontSmoothing: FontSmoothing {
         didSet {
-            d.set(fontSmoothing.rawValue, forKey: kSmoothing)
+            d.set(fontSmoothing.rawValue, forKey: FolioDefaults.fontSmoothing.key)
             if let level = fontSmoothing.appleFontSmoothing {
                 d.set(level, forKey: "AppleFontSmoothing")
             } else {
@@ -134,36 +134,30 @@ final class AppSettings: ObservableObject {
     }
 
     private let d = UserDefaults.standard
-    private let kTheme = "folio.theme", kFont = "folio.readingFont"
-    private let kSize = "folio.bodyFontSize", kWidth = "folio.readableWidth"
-    private let kInlineTitle = "folio.showInlineTitle"
-    private let kSmoothing = "folio.fontSmoothing"
-    private let kLineBreaks = "folio.preserveLineBreaks"      // pre-Auto, migrated below
-    private let kLineBreakMode = "folio.lineBreaks"
-    private let kFullWidth = "folio.fullWidth"
 
     init() {
-        theme = AppTheme(rawValue: d.string(forKey: kTheme) ?? "") ?? .system
-        readingFont = ReadingFont(rawValue: d.string(forKey: kFont) ?? "") ?? .system
-        bodyFontSize = d.object(forKey: kSize) as? Double ?? 17
+        FolioDefaults.migrate(in: d)
+        theme = AppTheme(rawValue: d.string(forKey: FolioDefaults.theme.key) ?? "") ?? .system
+        readingFont = ReadingFont(rawValue: d.string(forKey: FolioDefaults.readingFont.key) ?? "") ?? .system
+        bodyFontSize = d.object(forKey: FolioDefaults.bodyFontSize.key) as? Double ?? 17
         // ~660pt at 17pt body ≈ 70–75 characters per line — the long-form
         // sweet spot (60–75); the old 720 default ran ~85 and read wide.
-        readableWidth = d.object(forKey: kWidth) as? Double ?? 660
-        showInlineTitle = d.object(forKey: kInlineTitle) as? Bool ?? false
+        readableWidth = d.object(forKey: FolioDefaults.readableWidth.key) as? Double ?? 660
+        showInlineTitle = d.object(forKey: FolioDefaults.showInlineTitle.key) as? Bool ?? false
         // Migration from the old Bool, which defaulted to true. Only `false` is
         // evidence of an actual choice — `true` is indistinguishable from the
         // default, and the key gets written back as a side effect of merely
         // opening Settings, so treating it as intent would pin people to
         // .preserve and Auto would never run for anyone.
-        if let mode = d.string(forKey: kLineBreakMode) {
+        if let mode = d.string(forKey: FolioDefaults.lineBreaks.key) {
             lineBreaks = LineBreakMode(rawValue: mode) ?? .auto
-        } else if d.object(forKey: kLineBreaks) as? Bool == false {
+        } else if d.object(forKey: FolioDefaults.preserveLineBreaks.key) as? Bool == false {
             lineBreaks = .reflow
         } else {
             lineBreaks = .auto
         }
-        fullWidth = d.object(forKey: kFullWidth) as? Bool ?? false
-        fontSmoothing = FontSmoothing(rawValue: d.string(forKey: kSmoothing) ?? "") ?? .system
+        fullWidth = d.object(forKey: FolioDefaults.fullWidth.key) as? Bool ?? false
+        fontSmoothing = FontSmoothing(rawValue: d.string(forKey: FolioDefaults.fontSmoothing.key) ?? "") ?? .system
     }
 
     // ⌘= / ⌘- / ⌘0 (browser/reader convention), mirrored in the View menu and

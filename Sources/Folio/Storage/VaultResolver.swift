@@ -7,24 +7,25 @@ import Foundation
 /// "already in this window's vault").
 @MainActor
 enum VaultResolver {
+    static var recentVaultURLs: [URL] {
+        (UserDefaults.standard.array(forKey: FolioDefaults.recentVaults.key) as? [String] ?? [])
+            .map { URL(fileURLWithPath: $0, isDirectory: true) }
+    }
+
     /// Deepest recent vault containing the file, else the file's own folder.
-    /// Comparisons go through resolved symlinks so an aliased path never spawns a
-    /// duplicate vault for a folder that is already open.
     static func vault(for file: URL) -> URL {
-        let resolved = file.resolvingSymlinksInPath().standardizedFileURL.path
-        let recents = (UserDefaults.standard.array(forKey: "folio.recentVaults") as? [String] ?? [])
-            .map { URL(fileURLWithPath: $0) }
-        let containing = recents
-            .filter { FileManager.default.fileExists(atPath: $0.path) }
-            .filter { resolved.hasPrefix($0.resolvingSymlinksInPath().standardizedFileURL.path + "/") }
-        // Compare *resolved* lengths: a vault reached through a short symlink is
-        // not shallower than one spelled out, and the deepest vault must win so a
-        // nested vault beats its parent.
-        if let deepest = containing.max(by: {
-            $0.resolvingSymlinksInPath().standardizedFileURL.path.count
-                < $1.resolvingSymlinksInPath().standardizedFileURL.path.count
-        }) { return deepest }
-        return file.deletingLastPathComponent()
+        deepestVault(containing: file, among: recentVaultURLs) ?? file.deletingLastPathComponent()
+    }
+
+    /// A vault reached through a short symlink is just as deep as its real path.
+    /// Return the original URL so callers can still use its security scope.
+    static func deepestVault(containing file: URL, among vaults: [URL]) -> URL? {
+        let path = VaultRef(file).path
+        return vaults.compactMap { vault -> (url: URL, depth: Int)? in
+            let ref = VaultRef(vault)
+            guard ref.contains(path), ref.exists else { return nil }
+            return (vault, ref.path.count)
+        }.max { $0.depth < $1.depth }?.url
     }
 
     /// The vault (and optional file) a `folio://` link addresses, so the router
