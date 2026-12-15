@@ -44,6 +44,9 @@ struct EditorPane: View {
                     .background { findShortcuts }
                     // A global-search hit hands us a query + occurrence to focus.
                     .onChange(of: ui.pendingFind) { consumePendingFind() }
+                    .onReceive(NotificationCenter.default.publisher(for: .folioFindInPage, object: ui)) { _ in
+                        find.open()
+                    }
                     .onAppear { consumePendingFind() }
                     // Esc in reading mode (routed via the key monitor): close the
                     // find bar if it's open; otherwise it was consumed just to stay

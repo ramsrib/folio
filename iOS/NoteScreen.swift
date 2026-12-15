@@ -7,20 +7,28 @@ struct NoteScreen: View {
     @EnvironmentObject private var vault: VaultStore
     @EnvironmentObject private var ui: UIState
     @EnvironmentObject private var settings: AppSettings
-    @StateObject private var find = FindModel()   // find bar not yet wired on iOS
+    @StateObject private var find = FindModel()
+    @FocusState private var findFocused: Bool
 
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
             if ui.mode == .edit, !vault.isSelectionMissing {
                 MarkdownEditScreen()
             } else {
+                if find.active { findBar }
                 ReadingView(find: find)
             }
         }
         .background(settings.paneBackground ?? Color(.systemBackground))
-        .navigationTitle(file.name)
+        .navigationTitle(vault.selection.map { $0.deletingPathExtension().lastPathComponent } ?? file.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            if ui.mode == .read {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Find in Page", systemImage: "magnifyingglass") { find.open() }
+                        .keyboardShortcut("f")
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     withAnimation(.easeOut(duration: 0.15)) {
@@ -37,6 +45,8 @@ struct NoteScreen: View {
             }
         }
         .onAppear { vault.select(file.id); ui.mode = .read }
+        .onChange(of: ui.mode) { if ui.mode == .edit { find.close() } }
+        .onChange(of: find.focusRequest) { findFocused = true }
         .onDisappear { vault.flushSave() }
         // The file can go while the screen is up (deleted on the Mac and synced,
         // or from the Files app); leave the editor the moment it does.
@@ -44,6 +54,31 @@ struct NoteScreen: View {
             if vault.isSelectionMissing { ui.mode = .read }
         }
     }
+
+    private var findBar: some View {
+        HStack {
+            TextField("Find in Page", text: $find.query)
+                .focused($findFocused)
+                .submitLabel(.search)
+                .onSubmit { find.next() }
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+            if !find.query.isEmpty {
+                Text(find.total == 0 ? "0 matches" : "\(find.current + 1) of \(find.total)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            Button("Previous Match", systemImage: "chevron.up") { find.prev() }
+                .disabled(find.total == 0)
+            Button("Next Match", systemImage: "chevron.down") { find.next() }
+                .disabled(find.total == 0)
+            Button("Close Find", systemImage: "xmark") { find.close() }
+        }
+        .labelStyle(.iconOnly)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+    }
+
 }
 
 /// Plain Markdown editor; saves back via VaultStore (debounced) on each change.
