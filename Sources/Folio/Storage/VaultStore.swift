@@ -1294,7 +1294,8 @@ final class VaultStore: ObservableObject {
             if selection == id { selection = dest; loadedURL = dest }
             if let i = openTabs.firstIndex(of: id) { openTabs[i] = dest }   // keep tab on rename
             remapNavigationState(from: id, to: dest)
-            if let open = loadedURL, let updated = changed[open] {
+            if let open = loadedURL, changed.contains(open),
+               let updated = rewrites.first(where: { $0.url == (open == dest ? id : open) })?.text {
                 diskContent = updated
                 if content != updated { content = updated }
                 cacheContent(updated, for: open)
@@ -1386,10 +1387,9 @@ final class VaultStore: ObservableObject {
         }
     }
 
-    /// Return the text actually committed so the open note and its dirty check
-    /// can both adopt it. A file edited or removed during the scan is left alone.
-    private func updateLinks(_ rewrites: [LinkUpdate], from old: URL, to new: URL) -> [URL: String] {
-        var changed: [URL: String] = [:]
+    /// Apply only plans whose files still match the versions read in the scan.
+    private func updateLinks(_ rewrites: [LinkUpdate], from old: URL, to new: URL) -> Set<URL> {
+        var changed: Set<URL> = []
         var failed: [URL] = []
         for rewrite in rewrites {
             let url = rewrite.url == old ? new : rewrite.url
@@ -1397,7 +1397,7 @@ final class VaultStore: ObservableObject {
             let updated = rewrite.text
             do {
                 try updated.write(to: url, atomically: true, encoding: .utf8)
-                changed[url] = updated
+                changed.insert(url)
             } catch {
                 failed.append(url)
             }

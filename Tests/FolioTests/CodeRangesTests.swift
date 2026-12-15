@@ -15,6 +15,15 @@ struct CodeRangesTests {
         #expect(code(in: "before\n~~~\nunclosed `span`") == ["~~~\nunclosed `span`"])
     }
 
+    @Test("Indented and quoted fences protect their code")
+    func containerFences() {
+        let listCode = "\t````swift\n\t[[Note]]\n\t````\n"
+        let quoteCode = "> ~~~\n> [[Note]]\n> > ~~~ literal text\n> ~~~~\n"
+        #expect(code(in: "- a list item\n" + listCode + "text\n" + quoteCode + "outside") ==
+                [listCode, quoteCode])
+        #expect(code(in: "> ~~~\n> unclosed\noutside") == ["> ~~~\n> unclosed\n"])
+    }
+
     @Test("Inline spans match entire backtick runs and report UTF-16 offsets")
     func inlineSpans() {
         let text = "🦉 ``one ` two`` then `three\nfour` and ```unmatched"

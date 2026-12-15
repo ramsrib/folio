@@ -8,13 +8,23 @@ enum CodeRanges {
         var ranges: [NSRange] = []
         var proseStart = 0
         var lineStart = 0
-        var openFence: (start: Int, marker: unichar, count: Int)?
+        var openFence: (start: Int, marker: unichar, count: Int, quoteDepth: Int)?
 
         while lineStart < source.length {
             var lineEnd = 0, contentsEnd = 0
             source.getLineStart(nil, end: &lineEnd, contentsEnd: &contentsEnd,
                                 for: NSRange(location: lineStart, length: 0))
-            if let fence = fence(in: source, start: lineStart, end: contentsEnd) {
+            // Quote markers are part of the container, not the code. Inside
+            // a fence, any extra quote markers belong to the literal text.
+            var line = contentStart(in: source, start: lineStart, end: contentsEnd,
+                                    maxQuotes: openFence?.quoteDepth ?? .max)
+            if let open = openFence, line.quotes < open.quoteDepth {
+                ranges.append(NSRange(location: open.start, length: lineStart - open.start))
+                openFence = nil
+                proseStart = lineStart
+                line = contentStart(in: source, start: lineStart, end: contentsEnd, maxQuotes: .max)
+            }
+            if let fence = fence(in: source, start: line.index, end: contentsEnd) {
                 if let open = openFence {
                     if fence.marker == open.marker, fence.count >= open.count, fence.blankTail {
                         ranges.append(NSRange(location: open.start, length: lineEnd - open.start))
@@ -23,11 +33,9 @@ enum CodeRanges {
                     }
                 } else if fence.canOpen {
                     appendSpans(in: source, start: proseStart, end: lineStart, to: &ranges)
-                    openFence = (lineStart, fence.marker, fence.count)
+                    openFence = (lineStart, fence.marker, fence.count, line.quotes)
                 }
-            } else if openFence == nil, (lineStart..<contentsEnd).allSatisfy({
-                isHorizontalSpace(source.character(at: $0))
-            }) {
+            } else if openFence == nil, line.index == contentsEnd {
                 appendSpans(in: source, start: proseStart, end: lineStart, to: &ranges)
                 proseStart = lineEnd
             }
@@ -41,11 +49,24 @@ enum CodeRanges {
         return ranges
     }
 
+    private static func contentStart(in source: NSString, start: Int, end: Int, maxQuotes: Int)
+        -> (index: Int, quotes: Int) {
+        var index = start
+        var quotes = 0
+        while index < end {
+            let char = source.character(at: index)
+            if char == 62, quotes < maxQuotes { quotes += 1 }   // block quote prefix
+            else if !isHorizontalSpace(char) { break }
+            index += 1
+        }
+        return (index, quotes)
+    }
+
     private static func fence(in source: NSString, start: Int, end: Int)
         -> (marker: unichar, count: Int, blankTail: Bool, canOpen: Bool)? {
+        guard start < end else { return nil }
+        // Folio also displays indented fences, such as those under list items, as code.
         var i = start
-        while i < end, source.character(at: i) == 32 { i += 1 }
-        guard i < end, i - start <= 3 else { return nil }
         let marker = source.character(at: i)
         guard marker == 96 || marker == 126 else { return nil }   // backtick or tilde
         let runStart = i
