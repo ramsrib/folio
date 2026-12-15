@@ -11,10 +11,21 @@ struct NoteScreen: View {
 
     var body: some View {
         Group {
-            if ui.mode == .edit, !vault.isSelectionMissing {
+            if let issue = vault.noteReadIssue, vault.content.isEmpty {
+                ContentUnavailableView("File unreadable", systemImage: "doc.questionmark",
+                                       description: Text(issue.message))
+            } else if ui.mode == .edit, !vault.isSelectionReadOnly {
                 MarkdownEditScreen()
             } else {
-                ReadingView(find: find)
+                VStack(spacing: 0) {
+                    if let issue = vault.noteReadIssue {
+                        Text("\(issue.message) Showing the last version read.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal)
+                    }
+                    ReadingView(find: find)
+                }
             }
         }
         .background(settings.paneBackground ?? Color(.systemBackground))
@@ -30,18 +41,13 @@ struct NoteScreen: View {
                     Image(systemName: ui.mode == .edit ? "book" : "pencil.line")
                 }
                 .accessibilityLabel(ui.mode == .edit ? "Reading mode" : "Edit")
-                // A note whose file is gone from disk is read-only: the store
-                // holds no write target for it, so an editor here would take
-                // edits that could never be saved.
-                .disabled(vault.isSelectionMissing)
+                .disabled(vault.isSelectionReadOnly)
             }
         }
         .onAppear { vault.select(file.id); ui.mode = .read }
         .onDisappear { vault.flushSave() }
-        // The file can go while the screen is up (deleted on the Mac and synced,
-        // or from the Files app); leave the editor the moment it does.
-        .onChange(of: vault.isSelectionMissing) {
-            if vault.isSelectionMissing { ui.mode = .read }
+        .onChange(of: vault.isSelectionReadOnly) {
+            if vault.isSelectionReadOnly { ui.mode = .read }
         }
     }
 }

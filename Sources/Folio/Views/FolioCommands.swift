@@ -81,7 +81,7 @@ struct FolioCommands: Commands {
             }
             .keyboardShortcut("e", modifiers: .command)
             // A note whose file is gone from disk is read-only.
-            .disabled(ui == nil || (vault?.isSelectionMissing ?? false))
+            .disabled(ui == nil || (vault?.isSelectionReadOnly ?? false))
             // ⌘= reads as ⌘+ on a US layout — the browser/reader convention.
             Button("Bigger Text") { settings.biggerText() }
                 .keyboardShortcut("=", modifiers: .command)

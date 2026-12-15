@@ -18,13 +18,17 @@ import Foundation
 /// Lifted out of `VaultStore` so it can be tested: it is pure text in, strings
 /// out, with no vault, no file system, and no main-actor isolation.
 enum Frontmatter {
+    // Commas inside quotes are part of one value, even if that value isn't a tag.
+    private static let flowValue = try! NSRegularExpression(
+        pattern: #"(?:[^,'"\]]+|"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')+|\]"#)
+
     /// Raw `tags:` values, in document order, before any validation.
     ///
     /// Returns what the document *claims* are tags. Filtering them through
     /// `TagSyntax.isValid` is the caller's job, kept separate so the parser's
     /// behaviour and the tag rule can be tested apart from each other.
     static func rawTags(in text: String) -> [String] {
-        let lines = text.components(separatedBy: "\n")
+        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         guard lines.first == "---" else { return [] }
         var out: [String] = []
         var inTags = false
@@ -39,14 +43,26 @@ enum Frontmatter {
             if t.hasPrefix("tags:") {
                 let val = t.dropFirst("tags:".count).trimmingCharacters(in: .whitespaces)
                 if val.hasPrefix("[") {
-                    out.append(contentsOf: val.dropFirst().dropLast()
-                        .split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
+                    let list = String(val.dropFirst())
+                    let range = NSRange(list.startIndex..., in: list)
+                    for match in flowValue.matches(in: list, range: range) {
+                        guard let token = Range(match.range, in: list) else { continue }
+                        if list[token] == "]" { break }
+                        out.append(String(list[token]))
+                    }
                 } else if val.isEmpty { inTags = true }
                 else { out.append(val) }
             }
             i += 1
         }
-        return out
+        return out.map { raw in
+            let value = raw.trimmingCharacters(in: .whitespaces)
+            if value.count >= 2, let quote = value.first,
+               (quote == "\"" || quote == "'"), value.last == quote {
+                return String(value.dropFirst().dropLast())
+            }
+            return value
+        }
     }
 
     /// Frontmatter tags that are real tags.

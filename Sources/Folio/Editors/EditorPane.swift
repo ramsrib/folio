@@ -12,7 +12,11 @@ struct EditorPane: View {
 
     var body: some View {
         if let selection = vault.selection {
-            if vault.isMissing(selection) && vault.content.isEmpty {
+            if let issue = vault.noteReadIssue, vault.content.isEmpty {
+                ContentUnavailableView("File unreadable", systemImage: "doc.questionmark",
+                                       description: Text(issue.message))
+                    .background(settings.paneBackground ?? Color(nsColor: .textBackgroundColor))
+            } else if vault.isMissing(selection) && vault.content.isEmpty {
                 // Nothing left to show: the file is gone and we never captured its
                 // text (or it was empty). Say so, rather than render a blank page
                 // that looks like a note.
@@ -66,14 +70,11 @@ struct EditorPane: View {
         .background(settings.paneBackground ?? Color(nsColor: .textBackgroundColor))
     }
 
-    /// Header for a note whose file has gone missing but whose text we still hold:
-    /// the note stays readable (that's the useful thing), and this says why it
-    /// can't be written to. Quiet on purpose — the struck-through tab is the
-    /// primary signal; this is the explanation for someone who looks.
-    private var missingRibbon: some View {
+    /// Explain why a note is read-only when we can still show a cached version.
+    private func readOnlyRibbon(_ message: String) -> some View {
         HStack(spacing: 6) {
             Image(systemName: "exclamationmark.triangle.fill")
-            Text("No longer on disk. Showing the last version read.")
+            Text(message)
         }
         .font(.system(size: 11))
         .foregroundStyle(.secondary)
@@ -118,7 +119,11 @@ struct EditorPane: View {
 
     private var noteBody: some View {
         VStack(spacing: 0) {
-            if vault.isSelectionMissing { missingRibbon }
+            if let issue = vault.noteReadIssue {
+                readOnlyRibbon("\(issue.message) Showing the last version read.")
+            } else if vault.isSelectionMissing {
+                readOnlyRibbon("No longer on disk. Showing the last version read.")
+            }
             // Find bar is docked into the layout (below the tab bar, above the title)
             // so it's part of the page rather than floating over the content.
             if find.active {
@@ -148,10 +153,10 @@ struct EditorPane: View {
             // opacity flip, plus one visible re-layout only if the text changed.
             ZStack {
                 NoteReader(find: find)
-                    .opacity(ui.mode == .read ? 1 : 0)
-                    .allowsHitTesting(ui.mode == .read)
-                    .accessibilityHidden(ui.mode != .read)
-                if ui.mode == .edit {
+                    .opacity(ui.mode == .read || vault.isSelectionReadOnly ? 1 : 0)
+                    .allowsHitTesting(ui.mode == .read || vault.isSelectionReadOnly)
+                    .accessibilityHidden(ui.mode == .edit && !vault.isSelectionReadOnly)
+                if ui.mode == .edit, !vault.isSelectionReadOnly {
                     LivePreviewEditor(
                     text: $vault.content,
                     scrollTo: $vault.scrollRequest,

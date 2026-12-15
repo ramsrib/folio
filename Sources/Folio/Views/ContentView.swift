@@ -76,14 +76,13 @@ struct ContentView: View {
             // Only assign when the mode actually changes: setting a @Published
             // property fires objectWillChange even for same-value writes, which
             // re-rendered the whole window a second time on every tab switch.
-            let target: EditorMode = vault.openInEditMode ? .edit : .read
+            let target: EditorMode = vault.openInEditMode && !vault.isSelectionReadOnly ? .edit : .read
             if ui.mode != target { ui.mode = target }
             vault.openInEditMode = false
         }
-        // The open note vanished from disk while we were writing in it: fall back
-        // to reading rather than leave a live editor over a file that's gone.
-        .onChange(of: vault.isSelectionMissing) {
-            if vault.isSelectionMissing, ui.mode != .read {
+        // Fall back to reading if Folio loses the open note's write target.
+        .onChange(of: vault.isSelectionReadOnly) {
+            if vault.isSelectionReadOnly, ui.mode != .read {
                 withAnimation(.smooth(duration: 0.2)) { ui.mode = .read }
             }
         }
@@ -94,6 +93,14 @@ struct ContentView: View {
                 if let t = renameTarget { vault.rename(t, to: renameText) }
                 renameTarget = nil
             }
+        }
+        .alert("Folio", isPresented: Binding(
+            get: { vault.fileOperationMessage != nil },
+            set: { if !$0 { vault.fileOperationMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(vault.fileOperationMessage ?? "")
         }
     }
 
@@ -388,10 +395,8 @@ struct ContentView: View {
         }
         .padding(2)
         .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-        // Off for a note whose file is gone: it's read-only, so "Write" has
-        // nothing to switch to.
-        .disabled(vault.selection == nil || vault.isSelectionMissing)
-        .opacity(vault.selection == nil || vault.isSelectionMissing ? 0.4 : 1)
+        .disabled(vault.selection == nil || vault.isSelectionReadOnly)
+        .opacity(vault.selection == nil || vault.isSelectionReadOnly ? 0.4 : 1)
     }
 
     private func modeSegment(_ icon: String, mode: EditorMode, help: String) -> some View {

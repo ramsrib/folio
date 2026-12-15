@@ -256,8 +256,8 @@ struct MissingNoteTests {
     /// A path Folio can list but not read is not a note that came back. Re-adopting
     /// it would blank the pane, destroy the snapshot and hand back a write target
     /// over a file that does exist — so the next edit would overwrite it.
-    @Test("A note that comes back unreadable stays missing")
-    func unreadableReappearanceStaysMissing() {
+    @Test("A note that comes back in another encoding stays read-only")
+    func unreadableReappearanceStaysReadOnly() {
         let (store, a, _) = Self.storeWithBothTabs()
         store.select(a)
         Self.deleteOutsideFolio(a, store)
@@ -265,7 +265,9 @@ struct MissingNoteTests {
         try! Data([0xFF, 0xFE, 0xFF]).write(to: a)   // listed, but not valid UTF-8
         store.refresh()
 
-        #expect(store.isSelectionMissing)
+        #expect(!store.isSelectionMissing)
+        #expect(store.noteReadIssue == .invalidUTF8)
+        #expect(store.isSelectionReadOnly)
         #expect(store.content == "# a.md")           // snapshot intact
         store.content += "\nedited"
         store.contentEdited()
