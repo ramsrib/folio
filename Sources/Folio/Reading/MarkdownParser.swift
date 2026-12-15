@@ -566,22 +566,44 @@ enum MarkdownParser {
 
     private static func parseFrontmatter(_ lines: ArraySlice<String>) -> [Prop] {
         var props: [Prop] = []
-        for raw in lines {
+        var i = lines.startIndex
+        while i < lines.endIndex {
+            let raw = lines[i]
             let trimmed = raw.trimmingCharacters(in: .whitespaces)
-            if trimmed.isEmpty { continue }
-            // "- item" continuation appends to the previous key's value
-            if trimmed.hasPrefix("-"), let last = props.last {
-                let item = trimmed.dropFirst().trimmingCharacters(in: .whitespaces)
-                let joined = last.value.isEmpty ? String(item) : last.value + ", " + item
-                props[props.count - 1] = Prop(key: last.key, value: joined)
-                continue
-            }
-            guard let colon = raw.firstIndex(of: ":") else { continue }
-            let key = String(raw[..<colon]).trimmingCharacters(in: .whitespaces)
+            i += 1
+            guard !trimmed.hasPrefix("#"), let colon = trimmed.firstIndex(of: ":") else { continue }
+            let key = trimmed[..<colon].trimmingCharacters(in: .whitespaces)
             guard !key.isEmpty else { continue }
-            var value = String(raw[raw.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
-            if value.hasPrefix("[") && value.hasSuffix("]") {
-                value = String(value.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
+            let scalar = trimmed[trimmed.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            var value: String
+            if ["|", ">", "|-", ">-", "|+", ">+"].contains(scalar) {
+                let start = i
+                var indent: Int?
+                let keyIndent = indentColumns(of: raw)
+                while i < lines.endIndex {
+                    if !lines[i].trimmingCharacters(in: .whitespaces).isEmpty {
+                        let width = indentColumns(of: lines[i])
+                        guard width >= (indent ?? keyIndent + 1) else { break }
+                        if indent == nil { indent = width }
+                    }
+                    i += 1
+                }
+                let body = lines[start..<i].map {
+                    $0.trimmingCharacters(in: .whitespaces).isEmpty ? "" : dedent($0, by: indent ?? 0)
+                }
+                value = PropertyValues.blockScalar(body, indicator: scalar)
+            } else {
+                value = PropertyValues.normalize(scalar)
+                if scalar.isEmpty {
+                    var items: [String] = []
+                    while i < lines.endIndex {
+                        let item = lines[i].trimmingCharacters(in: .whitespaces)
+                        guard item.hasPrefix("- ") else { break }
+                        items.append(PropertyValues.unquote(item.dropFirst(2).trimmingCharacters(in: .whitespaces)))
+                        i += 1
+                    }
+                    value = items.joined(separator: ", ")
+                }
             }
             props.append(Prop(key: key, value: value))
         }

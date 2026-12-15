@@ -269,4 +269,40 @@ extension MarkdownParserTests {
         #expect(edited.map(\.charIndex) != outline.map(\.charIndex))
         #expect(VaultStore.indexedTags(in: crlf) == ["metadata", "report"])
     }
+
+    @Test("Property scalars, quoted values, and wikilinks survive frontmatter parsing")
+    @MainActor func propertiesValues() throws {
+        let md = """
+        ---
+        related: [[Note]]
+        subtitle: "Quoted value"
+        author: 'O''Brien'
+        description: >-
+          First line
+          second line.
+
+          Another paragraph.
+        example: |
+          First line
+            indented
+        tags: ['first', second]
+        list:
+          - "[[One]]"
+          - '[[Two]]'
+        ---
+        # Heading
+        """
+        let block = try #require(MarkdownParser.parse(md).first)
+        guard case let .properties(props) = block.kind else { Issue.record("Expected properties"); return }
+        let values = Dictionary(uniqueKeysWithValues: props.map { ($0.key, $0.value) })
+        #expect(values["related"] == "[[Note]]")
+        #expect(values["subtitle"] == "Quoted value")
+        #expect(values["author"] == "O'Brien")
+        #expect(values["description"] == "First line second line.\nAnother paragraph.")
+        #expect(values["example"] == "First line\n  indented\n")
+        #expect(values["list"] == "[[One]], [[Two]]")
+        let rendered = InlineMarkdown.render(try #require(values["related"]), codeSize: 12)
+        #expect(String(rendered.characters) == "Note")
+        #expect(rendered.runs.first?.link?.absoluteString == "folio://wikilink?target=Note")
+    }
 }

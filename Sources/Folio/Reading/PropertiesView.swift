@@ -99,7 +99,8 @@ struct PropertiesView: View {
     }
 
     private func splitList(_ s: String) -> [String] {
-        s.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        s.split(separator: ",").map { PropertyValues.unquote($0.trimmingCharacters(in: .whitespaces)) }
+            .filter { !$0.isEmpty }
     }
 
     // ISO `yyyy-MM-dd` → a friendlier medium style (e.g. "May 22, 2026"); leaves
@@ -176,5 +177,53 @@ struct FlowLayout: Layout {
             x += size.width + spacing
             rowHeight = max(rowHeight, size.height)
         }
+    }
+}
+
+/// The scalar and list forms used by the properties card.
+enum PropertyValues {
+    static func normalize(_ value: String) -> String {
+        if value.hasPrefix("[[") && value.hasSuffix("]]") { return value }
+        if value.hasPrefix("[") && value.hasSuffix("]") {
+            return String(value.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
+        }
+        return unquote(value)
+    }
+
+    static func unquote(_ value: String) -> String {
+        guard value.count >= 2, value.first == value.last else { return value }
+        let inner = String(value.dropFirst().dropLast())
+        switch value.first {
+        case "'": return inner.replacingOccurrences(of: "''", with: "'")
+        case "\"": return (try? JSONDecoder().decode(String.self, from: Data(value.utf8))) ?? inner
+        default: return value
+        }
+    }
+
+    static func blockScalar(_ lines: [String], indicator: String) -> String {
+        var end = lines.count
+        while end > 0, lines[end - 1].isEmpty { end -= 1 }
+        var output = ""
+        let firstContent = lines.firstIndex(where: { !$0.isEmpty }) ?? end
+        for index in 0..<end {
+            let line = lines[index]
+            output += line
+            guard index + 1 < end else { break }
+            let next = lines[index + 1]
+            let moreIndented = line.first?.isWhitespace == true || next.first?.isWhitespace == true
+            if indicator.hasPrefix("|") || moreIndented || next.isEmpty {
+                output += "\n"
+            } else if !line.isEmpty {
+                output += " "
+            } else if index < firstContent {
+                output += "\n"
+            }
+        }
+        if indicator.hasSuffix("+") {
+            output += String(repeating: "\n", count: lines.count - end + (end > 0 ? 1 : 0))
+        } else if !indicator.hasSuffix("-"), end > 0 {
+            output += "\n"
+        }
+        return output
     }
 }
