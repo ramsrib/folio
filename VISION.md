@@ -204,11 +204,12 @@ The connective tissue — must feel effortless and stay correct.
 > **Today:** `[[wikilinks]]` resolve (by basename or path), render as resolved/unresolved, click to
 > open, create-on-click when unresolved, and `[[` autocompletes **note names**. Renaming a note
 > rewrites `[[old]]`, `[[old|alias]]`, `[[old#heading]]`, path-qualified `[[folder/Note]]`, and
-> Markdown links (`[text](folder/Note.md)`) across the vault. **Caveats:** the rename updater
-> reports no count, and rewrites links inside fenced code blocks too.
-> `[[Note#Heading]]` navigates to the note but does **not** scroll to the heading.
+> Markdown links (`[text](folder/Note.md)`) across the vault, only where the link resolved to the
+> renamed note, and never inside code. **Caveat:** the rename updater reports no count.
+> `[[Note#Heading]]`, `[[#Heading]]`, and `[text](note.md#heading)` scroll to the heading.
+> Note-level Copy Wikilink / Copy Folio Link exist (sidebar, tab, and palette menus).
 > **Not built:** block links, alias resolution from frontmatter, heading/block autocomplete,
-> modifier-click-to-new-pane, create confirmation, copy-link commands.
+> modifier-click-to-new-pane, create confirmation, heading/block copy-link commands.
 
 ## 8. Embeds & transclusion — *not implemented*
 
@@ -408,7 +409,8 @@ Organized, searchable preferences covering at least:
 - **Daily notes / templates:** folders and formats.
 - **About / data:** vault location, storage info, no-account confirmation.
 
-> **Today:** Settings (⌘,) covers **Appearance only** — theme, reading font, font size, line width.
+> **Today:** Settings (⌘,) covers **Appearance** (theme, reading font, font size, line width or
+> full width, line breaks, inline title, text rendering) plus **Load remote images**.
 > None of the other settings groups listed above exist.
 
 ## 23. Sync & multi-device
@@ -489,10 +491,9 @@ behavior are consistent across both; only interaction style and editing depth di
 - Any future optional online feature is strictly opt-in and clearly disclosed.
 
 > **Today:** true — there is no telemetry, no analytics, and no account, and Folio makes no network
-> requests of its own. **One caveat:** Reading mode renders remote images (`![](https://…)`) with
-> `AsyncImage`, so a note containing a remote image URL causes a request to that host, disclosing
-> your IP and the requested URL. Notes you author yourself won't do this unless you put a remote
-> image in them, but it is not currently opt-in.
+> requests of its own. **One caveat:** Reading mode renders remote images (`![](https://…)`), so a
+> note containing a remote image URL causes a request to that host, disclosing your IP and the
+> requested URL. It is on by default and can be turned off with **Load remote images** in ⌘,.
 
 ## 29. Extensibility — *not implemented*
 

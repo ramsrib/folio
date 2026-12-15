@@ -54,11 +54,12 @@ struct ShortcutsView: View {
         Group(title: "Reading Mode (Vim)", items: [
             Item(keys: "j / k", label: "Scroll down / up"),
             Item(keys: "h / l", label: "Scroll left / right"),
-            Item(keys: "d / u", label: "Half-page down / up"),
+            Item(keys: "d / u  ·  ⌃D / ⌃U", label: "Half-page down / up"),
             Item(keys: "⌃F / Space", label: "Page down"),
             Item(keys: "⌃B / ⇧Space", label: "Page up"),
             Item(keys: "gg", label: "Jump to top"),
             Item(keys: "G", label: "Jump to bottom"),
+            Item(keys: "⌃↩", label: "Toggle the task on the selected line"),
         ]),
         Group(title: "Trackpad", items: [
             Item(keys: "swipe ←→", label: "Back / forward (two fingers)"),
@@ -71,7 +72,9 @@ struct ShortcutsView: View {
             Item(keys: "esc", label: "Close find"),
         ]),
         Group(title: "Vault", items: [
-            Item(keys: "⇧⌘O", label: "Open vault"),
+            Item(keys: "⇧⌘O", label: "Switch vault"),
+            Item(keys: "⌥⌘O", label: "Open folder as vault"),
+            Item(keys: "⌥⌘N", label: "New window"),
             Item(keys: "⇧⌘R", label: "Reload vault"),
         ]),
         Group(title: "Help", items: [

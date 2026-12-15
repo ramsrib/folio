@@ -35,12 +35,19 @@ Everything in this list is implemented. Anything not in it, assume it isn't.
 **Reading**
 - Fully-rendered Reading mode: headings, **bold**/*italic*/~~strike~~/`==highlight==`, nested lists,
   clickable task checkboxes (toggling writes back to the file), blockquotes, titled/colored callouts
-  (`> [!note]`, `> [!warning]`, …), fenced code with syntax highlighting, tables, dividers, and
-  local + remote images.
+  (`> [!note]`, `> [!warning]`, …), fenced code (backtick or `~~~`, any fence length) with
+  comment highlighting that follows the fence's language, tables, dividers, setext headings,
+  nested quotes, reference-style links, and local + remote images — inline badges included,
+  `%20`-encoded paths, and `![[img.png|300]]` widths. Remote (`https://`) images load only while
+  **Load remote images** is on (⌘,, on by default).
+- HTML blocks show their text (`<details>` reads as its content); `<!-- comments -->` are hidden.
+- Inline code is literal: `==`, `[[…]]`, and `#tags` inside backticks or code blocks stay text, and
+  `# comment` lines in code never reach the outline, the `#` jump, or the tag browser.
 - YAML frontmatter renders as a **read-only** Properties card, with per-key icons, formatted dates,
   and tag chips — **collapsed by default** to a one-line "Properties · N" row, so opening a note
   lands you on the content; click to expand.
-- Vim-style scrolling: `j`/`k`/`h`/`l`, `d`/`u`, `gg`/`G`, space / ⇧space.
+- Vim-style scrolling: `j`/`k`/`h`/`l`, `d`/`u` (or ⌃D/⌃U), `gg`/`G`, space / ⇧space (or ⌃F/⌃B).
+- **⌃↩** toggles the task on the selected line; checkboxes carry a VoiceOver label and state.
 - Tables size their columns to their content, and one wider than the reading column pans sideways
   on its own while vertical scrolling still belongs to the note.
 - **Selection runs the length of the note.** Reading mode is a single TextKit text stream, so
@@ -59,7 +66,8 @@ Everything in this list is implemented. Anything not in it, assume it isn't.
   the clicked hit.
 - **⌘[ / ⌘]** (or ⌘⌥←/→, or a **two-finger swipe** left/right) — **back/forward history** through
   visited notes, with title-bar chevrons.
-- **⌘P** — command palette: every app action, fuzzy-matched, including Switch Vault and Set Theme.
+- **⌘P** — command palette: app actions, fuzzy-matched, including Switch Vault, Open Folder as
+  Vault, New Window, Find in Page, and Set Theme.
 - **⇧⌘Y** — tag browser: all inline `#tags` and frontmatter `tags:` with counts; click through to
   notes. A tag has to carry a letter or `_`, so issue references like `#1` or `#1303/#1305` stay out
   of the list; matching is Unicode, so `#café` and `#日本語` are tags.
@@ -71,11 +79,12 @@ Everything in this list is implemented. Anything not in it, assume it isn't.
 - **⌘/** — a cheat sheet of every shortcut. It is the authoritative list.
 
 **Vault & files**
-- **⇧⌘O** opens any folder of Markdown as a vault (an Obsidian vault works). Recent vaults in the
-  File menu; **⇧⌘R** reloads.
+- **⌥⌘O** opens any folder of Markdown as a vault (an Obsidian vault works); **⇧⌘O** switches
+  between vaults. Recent vaults in the File menu; **⇧⌘R** reloads.
 - Collapsible folder tree in a resizable sidebar (**⌃⌘S** to toggle). Skips hidden dirs and
-  `node_modules`, `build`, `dist`, `target`, etc. The tree **reveals** the current note (expands and
-  scrolls to it), remembers folder expansion per vault, and has a **filter field** — every
+  `node_modules`, `build`, `dist`, `target`, etc. — and changes inside them (a `git fetch`, an
+  install) never trigger a rescan. The tree **reveals** the current note (expands and scrolls to
+  it), remembers folder expansion per vault, and has a **filter field** (**⇧⌘K**) — every
   space-separated word must appear in the file name.
 - Live external-change watching via FSEvents — edits from git, Obsidian, or an agent show up without
   a manual reload, and the open note reloads in place (as long as you have no unsaved local edit
@@ -94,7 +103,12 @@ Everything in this list is implemented. Anything not in it, assume it isn't.
 - `[[wikilinks]]` resolve by basename or path, render resolved vs unresolved, click to open, and
   create the note on click when unresolved.
 - Typing `[[` autocompletes **note names**.
-- Renaming a note rewrites `[[old]]`, `[[old|alias]]`, and `[[old#heading]]` across the vault.
+- Links to a section work: `[Install](#install)` and `[x](other.md#setup)` scroll to the heading
+  (GitHub-style slug or the heading text), `[[note#Heading]]` opens and scrolls, and `[[#Heading]]`
+  jumps within the current note. Links inside tables and the Properties card route the same way.
+- Renaming a note rewrites `[[old]]`, `[[old|alias]]`, and `[[old#heading]]` across the vault —
+  only links that actually pointed at the renamed note (two notes may share a name), and never
+  inside code. The scan runs in the background.
 - Hovering a wikilink in the editor previews the target note.
 
 **Tabs**
@@ -117,6 +131,15 @@ Everything in this list is implemented. Anything not in it, assume it isn't.
   disabled so typing can never mutate the file.
 - Autosave, debounced ~500 ms, written atomically. A save only ever *updates* a note — it never
   creates one — so a file deleted out from under an open tab is not resurrected by a pending write.
+- A pending save is written before the window closes or the app quits (and on iOS when the app
+  leaves the foreground). If it can't be written, quitting stops and says so instead of dropping it.
+- Saves write **through symlinks** (`CLAUDE.md → AGENTS.md` stays a link) and keep a UTF-8 BOM and
+  the file's line endings. A failed write leaves the note unsaved and tells you, rather than
+  pretending it saved.
+- If the file changed on disk since Folio last read it (an agent, git, a sync), Folio does not
+  overwrite it: your edit goes to a sibling `Note (conflict YYYY-MM-DD HHmm …).md` and the note
+  reloads the version on disk.
+- Saving refreshes the note's backlinks and tags immediately.
 - The page title is editable and renames the file on commit (when the inline title is enabled in ⌘,).
 
 **Vaults & windows**
@@ -190,8 +213,10 @@ An iOS target exists and builds, but it is a **partial reader**, not a peer of t
   settings.
 - Editing is a plain `TextEditor`, saving through the same lossless debounced write.
 
+Find in page works in reading mode.
+
 **Not on iOS:** the Live Preview editor, external-change watching (pull to refresh instead),
-find-in-page, backlinks, outline, tabs, and the command palette. iOS also still runs the older
+backlinks, outline, tabs, and the command palette. iOS also still runs the older
 block-per-view reader, so selection there stops at a block boundary.
 
 `make ios-test` runs unit tests (the shared store compiled for iOS) and UI tests (the real app
@@ -206,13 +231,13 @@ executable — no Xcode project, no signing ceremony.
 make build      # swift build
 make run        # dev loop — run straight from SwiftPM
 make test       # swift test — parser, tag syntax, deep-link + window routing, missing notes
-make app        # package build/Folio.app (ad-hoc signed)
+make app        # package build/Folio.app (best signing identity found, else ad-hoc)
 make open       # package, then launch it
 make install    # package and install to /Applications
 make clean
 ```
 
-Then **⇧⌘O** to open a folder of `.md` files.
+Then **⌥⌘O** to open a folder of `.md` files.
 
 Note that `make install` **force-quits any running Folio** and replaces `/Applications/Folio.app`.
 A locally packaged app falls back to **ad-hoc signing** when no Developer ID certificate is in the
@@ -253,27 +278,32 @@ Stated plainly, because the alternative is you finding out later:
 - **Selection stops at rich blocks on iOS.** The Mac reader is one text stream and selects
   straight through; iOS still stacks a view per block, and macOS/iOS can't extend a selection
   across separate views. iOS gets the same TextKit treatment eventually.
-- **Test coverage is partial.** `make test` covers the Markdown parser, tag syntax, deep-link and
-  window routing, and the missing-note paths in the store; `make ios-test` adds the iOS store and a
-  UI pass. The macOS UI, the reading renderer, and search have no automated coverage, and file
-  writes beyond those suites are exercised by hand. **Keep backups.**
+- **Test coverage is partial.** `make test` (also run on every push) covers Markdown parsing and
+  inline rendering, code highlighting, tags, deep-link and window routing, missing notes, the save
+  path (flush, failures, symlinks, BOMs, conflicts, trash), rename link rewriting, link and heading
+  routing, search terms, fuzzy matching, and the settings keys; `make ios-test` adds the iOS store
+  and a UI pass. The macOS UI itself has no automated coverage. **Keep backups.**
 - **No Source mode**, and Live Preview *dims* Markdown syntax rather than hiding it.
 - **File management is thin:** no folder create/rename/delete, no move, no drag-and-drop, no delete
   confirmation. Explorer sorting is by name only.
 - **Rename-updates-links is quiet:** it rewrites wikilinks (including `[[folder/Note]]`) and
   Markdown links (`[text](folder/Note.md)`) across the vault, but you aren't told what changed —
-  only a failed rewrite speaks up, with a beep. Links inside fenced code blocks are rewritten too.
-- **Properties are read-only**, and parsed by a line-based heuristic rather than a real YAML parser —
-  multiline values, quoting, and nested mappings won't render faithfully.
+  only a failed rewrite speaks up, with a beep. A file that changes while the rename scans it is
+  skipped (its links stay stale) rather than overwritten.
+- **Properties are read-only**, and parsed by a line-based heuristic rather than a real YAML parser.
+  Quoted values, `>`/`|` block scalars, and `[[wikilinks]]` read as written; nested mappings don't.
 - **Markdown gaps:** no math, footnotes, Mermaid, comments (`%% %%`), custom checkbox states, heading
   folding, or note/section/block embeds. `![[thing]]` is treated as an image, not a transclusion.
 - **Not built at all:** graph view, bookmarks, daily notes, templates, split panes, attachment
   management, export/print.
-- **No conflict resolution.** If the same note is edited on two devices at once, Folio will not
-  arbitrate — a local save can overwrite an external change that lands mid-debounce.
-- **Reading mode fetches remote images** (`![](https://…)`) over the network, which discloses your IP
-  to that host. Not currently opt-in.
-- macOS 26 / iOS 26 only. UTF-8 Markdown only.
+- **Conflicts keep both, but don't merge.** An outside change that lands while you have an unsaved
+  edit produces a conflict copy (see Writing); merging them is up to you. On iOS there is no file
+  watching, so the check happens at save time only.
+- **Remote images are fetched by default** (`![](https://…)`), which discloses your IP to that host.
+  Turn off **Load remote images** in ⌘, to stop it. Only `https` is fetched, redirects must stay on
+  `https`, and downloads are capped at 16 MB.
+- macOS 26 / iOS 26 only. UTF-8 Markdown only: a file in another encoding opens with a read-only
+  message saying so, never transcoded.
 
 ## Why files-on-disk (not a database)
 
@@ -297,6 +327,7 @@ A SwiftPM executable, not an Xcode project — fully scriptable, no manual setup
 ```
 Sources/Folio/
   Models/    file identity, vault tree, link index
+  Search/    vault-wide content search (macOS)
   Storage/   vault store, FSEvents watcher, settings, UI state, platform bridge
   Reading/   Markdown parser, reading view, code + inline highlighters, find
   Editors/   Live Preview editor (TextKit), Markdown highlighter, theme

@@ -47,7 +47,7 @@ Four things here are load-bearing, each learned the hard way:
   presents zero windows, so `applicationDidFinishLaunching` summons one when
   `NSApp.windows.isEmpty`.
 - **A value-typed `WindowGroup(for:)` cannot express this lifecycle.** Windows
-  acquire their vault *after* creation (launch, ⌘N, an external open landing in
+  acquire their vault *after* creation (launch, ⌥⌘N, an external open landing in
   the launch window), so they stay tagged `nil` and `openWindow(value:)` never
   matches them. Identity lives in the coordinator instead.
 - **`.restorationBehavior(.disabled)`.** Otherwise AppKit restores one window per
@@ -272,9 +272,11 @@ separate "Overall: 4/10 / Recording: …" from wrapped prose; the capital can.
 7. **`.swipe`/`.magnify`/key monitors must be window-scoped and palette-gated**,
    and swipe's `deltaX` sign is the opposite of the naive reading (SDK header:
    −1 = rightward = Back, matching Safari).
-8. **WindowGroup autosave names derive from the root view's type.** Every
-   added modifier changed the type, silently resetting saved window frames.
-   The named `Window("Folio", id: "main")` scene gives a stable frame key.
+8. **Don't trust SwiftUI's window autosave.** Its names derive from the root
+   view's type (every added modifier silently reset saved frames), and
+   `setFrameAutosaveName` is never written by SwiftUI's window. Frames are saved
+   per vault by `WindowCoordinator` (`folio.window_frames_by_vault`) and restored
+   through `defaultWindowPlacement`, before the window is first shown.
 
 ## External surface (for agents and tools)
 
