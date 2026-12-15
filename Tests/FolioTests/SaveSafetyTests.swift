@@ -65,6 +65,32 @@ struct SaveSafetyTests {
         #expect(v.store.savedAt != nil)
     }
 
+    @Test("Quitting attempts every window’s pending save even when one fails")
+    func flushOpenWindows() throws {
+        let locked = try TempVault()
+        defer { locked.cleanup() }
+        let writable = try TempVault()
+        defer { writable.cleanup() }
+        let first = try locked.write("first", to: "First.md")
+        let second = try writable.write("second", to: "Second.md")
+        let coordinator = WindowCoordinator()
+        for (vault, note) in [(locked, first), (writable, second)] {
+            vault.store.start()
+            coordinator.register(vault.store, claimed: nil)
+            vault.store.select(note)
+            vault.edit("unsaved")
+        }
+
+        try locked.setWritable(false)
+        #expect(!coordinator.flushOpenWindows())
+        #expect(try String(contentsOf: first, encoding: .utf8) == "first")
+        #expect(try String(contentsOf: second, encoding: .utf8) == "unsaved")
+
+        try locked.setWritable(true)
+        #expect(coordinator.flushOpenWindows())
+        #expect(try String(contentsOf: first, encoding: .utf8) == "unsaved")
+    }
+
     @Test("A failed save keeps the edit dirty and retries after permissions are restored")
     func failedSaveCanBeRetried() throws {
         let v = try TempVault()

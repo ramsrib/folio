@@ -138,12 +138,46 @@ final class WindowCoordinator {
 
     private func windowWillClose(_ window: NSWindow) {
         guard let i = entries.firstIndex(where: { $0.window === window }) else { return }
-        let ref = entries[i].store?.vaultURL.map(VaultRef.init)
+        let store = entries[i].store
+        let ref = store?.vaultURL.map(VaultRef.init)
+        let saved = store?.flushSave() ?? true
         if let pinned = ref ?? entries[i].claimed { placedFrames[pinned] = nil }
         entries.remove(at: i)
         // Closing the last window quits; keep that vault in the session so the
         // next launch reopens it. Quitting keeps everything for the same reason.
         if let ref, !isTerminating, !entries.isEmpty { VaultSession.closed(ref) }
+        if !saved, let store { recoverClosingWindow(store) }
+    }
+
+    func flushOpenWindows() -> Bool {
+        var saved = true
+        for store in entries.compactMap(\.store) {
+            if !store.flushSave() { saved = false }
+        }
+        return saved
+    }
+
+    private func recoverClosingWindow(_ store: VaultStore) {
+        // willClose can't veto the close. Give these edits a durable home even
+        // if the vault (for example a disconnected drive) can't take a write.
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Folio couldn’t save the note in its vault."
+        do {
+            let copy = try store.recoverUnsavedEdits()
+            alert.informativeText = "Your edits were recovered to \(copy.path)."
+            alert.addButton(withTitle: "OK")
+            alert.addButton(withTitle: "Show in Finder")
+            if alert.runModal() == .alertSecondButtonReturn {
+                NSWorkspace.shared.activateFileViewerSelecting([copy])
+            }
+        } catch {
+            alert.informativeText = "Folio couldn’t write a recovery file. Copy your edits to save them somewhere else."
+            alert.addButton(withTitle: "Copy Edits")
+            alert.runModal()
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(store.content, forType: .string)
+        }
     }
 
     func applicationWillTerminate() { isTerminating = true }

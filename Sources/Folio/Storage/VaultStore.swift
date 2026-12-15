@@ -1231,6 +1231,18 @@ final class VaultStore: ObservableObject {
         return copy
     }
 
+    #if os(macOS)
+    func recoverUnsavedEdits() throws -> URL {
+        guard let url = loadedURL else { throw CocoaError(.fileNoSuchFile) }
+        let fm = FileManager.default
+        let support = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                 appropriateFor: nil, create: true)
+        let directory = support.appendingPathComponent("Folio/Recovered Notes", isDirectory: true)
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        return try writeEditCopy(of: url, in: directory, label: "recovered")
+    }
+    #endif
+
     private func reportFileOperation(_ message: String, at url: URL, error: Error) {
         Self.log.error("file operation at \(url.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
         fileOperationMessage = message
