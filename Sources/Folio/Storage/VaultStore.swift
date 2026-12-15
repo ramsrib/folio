@@ -81,6 +81,9 @@ final class VaultStore: ObservableObject {
     private var contentCacheOrder: [URL] = []   // read order, oldest first
     private let contentCacheSlack = 8           // entries kept beyond the open tabs
     private var saveTask: Task<Void, Never>?
+    #if canImport(UIKit) && !targetEnvironment(macCatalyst)
+    private var scopedVaultURL: URL?
+    #endif
     private var watcher: VaultWatcher?
     private var recentlyClosed: [URL] = []   // stack for "reopen closed tab"
 
@@ -133,6 +136,10 @@ final class VaultStore: ObservableObject {
             .map { URL(fileURLWithPath: $0) }
     }
 
+    #if canImport(UIKit) && !targetEnvironment(macCatalyst)
+    deinit { scopedVaultURL?.stopAccessingSecurityScopedResource() }
+    #endif
+
     /// Load the vault this window was created for. Call once, after the window
     /// exists.
     ///
@@ -162,17 +169,37 @@ final class VaultStore: ObservableObject {
     }
 
     @discardableResult
-    func setVault(_ url: URL) -> Bool {
+    func setVault(_ url: URL, persistBookmark: Bool = true) -> Bool {
         guard flushSave() else { return false }
-        if let previous = vaultURL { VaultSession.closed(VaultRef(previous)) }
+        #if canImport(UIKit) && !targetEnvironment(macCatalyst)
+        // Acquire the new scope before reading from it, and finish saving the
+        // old vault before giving its scope back.
+        if url.startAccessingSecurityScopedResource() {
+            scopedVaultURL?.stopAccessingSecurityScopedResource()
+            scopedVaultURL = url
+        } else if scopedVaultURL?.path != url.path {
+            scopedVaultURL?.stopAccessingSecurityScopedResource()
+            scopedVaultURL = nil
+        }
+        #endif
+        let previous = vaultURL
+        if let previous { VaultSession.closed(VaultRef(previous)) }
         vaultURL = url
         VaultSession.opened(VaultRef(url))
         UserDefaults.standard.set(url.path, forKey: vaultPathKey)
         #if canImport(UIKit) && !targetEnvironment(macCatalyst)
         // iOS: persist a security-scoped bookmark so we can reopen the (often
         // iCloud Drive) folder across launches without re-prompting.
-        if let data = try? url.bookmarkData() {
-            UserDefaults.standard.set(data, forKey: bookmarkKey)
+        if persistBookmark {
+            do {
+                let data = try (scopedVaultURL ?? url).bookmarkData()
+                UserDefaults.standard.set(data, forKey: bookmarkKey)
+            } catch {
+                if let previous, previous.path != url.path {
+                    UserDefaults.standard.removeObject(forKey: bookmarkKey)
+                }
+                reportFileOperation("Folio couldn’t remember the vault “\(url.lastPathComponent)”.", at: url, error: error)
+            }
         }
         #endif
         addRecent(url)
@@ -205,13 +232,7 @@ final class VaultStore: ObservableObject {
         guard let data = UserDefaults.standard.data(forKey: bookmarkKey) else { return }
         var stale = false
         guard let url = try? URL(resolvingBookmarkData: data, bookmarkDataIsStale: &stale) else { return }
-        _ = url.startAccessingSecurityScopedResource()
-        vaultURL = url
-        VaultSession.opened(VaultRef(url))
-        addRecent(url)
-        refresh()
-        startWatching()           // no-op on iOS
-        restoreSession()
+        setVault(url, persistBookmark: stale)
         #else
         guard let path = UserDefaults.standard.string(forKey: vaultPathKey) else { return }
         let url = URL(fileURLWithPath: path, isDirectory: true)

@@ -40,16 +40,22 @@ struct RootView_iOS: View {
             }
         }
         .fileImporter(isPresented: $showOpen, allowedContentTypes: [.folder]) { result in
-            if case .success(let url) = result {
-                _ = url.startAccessingSecurityScopedResource()
+            if case .success(let url) = result, vault.setVault(url) {
                 path.removeAll()
-                vault.setVault(url)
             }
         }
         .sheet(isPresented: $showTags) {
             TagsScreen { file in showTags = false; path.append(file) }
         }
         .sheet(isPresented: $showSettings) { SettingsScreen() }
+        .alert("Folio", isPresented: Binding(
+            get: { vault.fileOperationMessage != nil },
+            set: { if !$0 { vault.fileOperationMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(vault.fileOperationMessage ?? "")
+        }
     }
 }
 

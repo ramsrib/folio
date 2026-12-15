@@ -4,6 +4,7 @@ import SwiftUI
 /// AppSettings) and the shared ReadingView; the navigation/chrome is iOS-native.
 @main
 struct FolioApp: App {
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var vault = VaultStore(vault: TestLaunch.vault)
     @StateObject private var ui = UIState()
     @StateObject private var settings = AppSettings()
@@ -19,6 +20,9 @@ struct FolioApp: App {
                 // loading happens here. Without this the app launches to the
                 // empty state every time and the saved bookmark is never read.
                 .task { vault.start() }
+                .onChange(of: scenePhase) {
+                    if scenePhase == .inactive || scenePhase == .background { vault.flushSave() }
+                }
         }
     }
 }
