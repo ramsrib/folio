@@ -179,6 +179,50 @@ struct ReaderEditorTests {
         }
     }
 
+    @Test("Single-character edits around code and CRLF frontmatter match a fresh full pass")
+    func singleCharacterDelimiterEdits() throws {
+        let tick = "`"
+        let fences = [String(repeating: tick, count: 3), String(repeating: tick, count: 4), "~~~", "~~~~"]
+        var cases = [
+            ("~~~bash\n# install\n~~~\n# After", "# install", "# installs"),
+            ("\(fences[1])md\n\(fences[0])\n# code\n\(fences[1])\n# After", "# code", "# codes"),
+            ("---\r\ntitle: value\r\n# note\r\n---\r\n# After", "# note", "# notes"),
+            ("--\r\ntitle: value\r\n# note\r\n---\r\n# After", "--\r\n", "---\r\n"),
+            ("---\r\ntitle: value\r\n# note\r\n--\r\n# After", "value\r\n# note\r\n--",
+             "value\r\n# note\r\n---"),
+        ]
+        for fence in fences {
+            let short = String(fence.dropLast())
+            cases.append(("\(short)lang\n# Body\n\n[[in body]]\n\(fence)\n# After", "\(short)lang", "\(fence)lang"))
+            cases.append(("\(fence)lang\n# Body\n\(short)\n\n# After\n[[after]]", "\n\(short)\n", "\n\(fence)\n"))
+        }
+        for (source, old, new) in cases {
+            let original = source as NSString
+            let edited = original.replacingCharacters(in: original.range(of: old), with: new)
+            for (before, from, to) in [(source, old, new), (edited, new, old)] {
+                let storage = NSTextStorage(string: before)
+                let styler = EditorSyntaxStyler()
+                styler.apply(to: storage, theme: theme, caret: 0) { _ in true }
+                let changed = (before as NSString).range(of: from)
+                try #require(changed.location != NSNotFound)
+                let shorter = from.count < to.count ? from : to
+                let longer = from.count < to.count ? to : from
+                let common = zip(shorter.utf16, longer.utf16).prefix { $0 == $1 }.count
+                let inserting = from.utf16.count < to.utf16.count
+                let target = NSRange(location: changed.location + common, length: inserting ? 0 : 1)
+                let character = inserting ? (to as NSString).substring(with: NSRange(location: common, length: 1)) : ""
+                storage.replaceCharacters(in: target, with: character)
+                let replacement = NSRange(location: target.location, length: inserting ? 1 : 0)
+                styler.recordEdit(in: storage.string as NSString, range: replacement, delta: inserting ? 1 : -1)
+                styler.apply(to: storage, theme: theme, caret: replacement.upperBound) { _ in true }
+
+                let fresh = NSTextStorage(string: storage.string)
+                EditorSyntaxStyler().apply(to: fresh, theme: theme, caret: replacement.upperBound) { _ in true }
+                #expect(storage.isEqual(to: fresh), "Single-character edit in \(before.debugDescription)")
+            }
+        }
+    }
+
     @Test("Find matches are literal and report UTF-16 offsets in display order")
     func findRanges() {
         let page = "🗒️ Link link. LINK"
