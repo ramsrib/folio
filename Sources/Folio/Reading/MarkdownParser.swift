@@ -212,7 +212,7 @@ enum MarkdownParser {
                 flush()
                 let start = i
                 var code: [String] = []
-                var closing: NSRange?
+                var closing: CodeRanges.FencedBlock.Closing?
                 i += 1
                 while i < lines.count {
                     let next = quotePrefix(lines[i], limit: depth)
@@ -222,8 +222,8 @@ enum MarkdownParser {
                        !next.text.trimmingCharacters(in: .whitespaces).isEmpty { break }
                     let body = dedent(next.text, by: base)
                     i += 1
-                    if CodeRanges.Fence(body)?.closes(fence) == true {
-                        closing = sourceRange(from: i - 1, to: i)
+                    if let candidate = CodeRanges.Fence(body), candidate.closes(fence) {
+                        closing = .init(range: sourceRange(from: i - 1, to: i), count: candidate.count)
                         break
                     }
                     code.append(dedent(body, by: fence.indent))

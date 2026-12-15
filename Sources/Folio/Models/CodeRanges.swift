@@ -37,9 +37,14 @@ struct CodeRanges {
     }
 
     struct FencedBlock {
+        struct Closing {
+            let range: NSRange
+            let count: Int
+        }
+
         let delimiter: Fence
         let opening: NSRange
-        let closing: NSRange?
+        let closing: Closing?
     }
 
     struct BlockCode {
@@ -58,6 +63,8 @@ struct CodeRanges {
     let blocks: [BlockCode]
     let ignored: [NSRange]
     let inlineCode: [CodeSpan]
+    let blockRanges: [NSRange]
+    let nonProse: [NSRange]
     let code: [NSRange]
     let excluded: [NSRange]
 
@@ -70,8 +77,8 @@ struct CodeRanges {
         ignored = boundaries.ignored
         let source = text as NSString
         let full = NSRange(location: 0, length: source.length)
-        let blockRanges = blocks.map(\.range)
-        let nonProse = blockRanges + ignored + [frontmatter].compactMap { $0 }
+        blockRanges = blocks.map(\.range)
+        nonProse = (blockRanges + ignored + [frontmatter].compactMap { $0 }).sorted { $0.location < $1.location }
         let blankLines = Self.blankLine.matches(in: text, range: full).map(\.range)
         let edges = boundaries.inlineEdges.map { NSRange(location: $0, length: 0) }
         var spans: [CodeSpan] = []
@@ -115,6 +122,8 @@ struct CodeRanges {
     /// An opener pairs with the next backtick run of the same length. Escapes
     /// can quote an opening backtick, while backslashes inside code are literal.
     static func codeSpans(in ns: NSString, range: NSRange) -> [CodeSpan] {
+        guard range.length >= 3, ns.range(of: "`", options: .literal, range: range).location != NSNotFound
+        else { return [] }
         let end = NSMaxRange(range)
         var runs: [NSRange] = []
         var escaped: [Bool] = []
