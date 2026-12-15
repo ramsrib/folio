@@ -275,6 +275,15 @@ struct FrontmatterTests {
         #expect(Frontmatter.tags(in: note("tags:\n  - alpha\n  - beta")) == ["alpha", "beta"])
     }
 
+    @Test("CRLF frontmatter accepts matching quotes in each tag form", arguments: [
+        ("tags: \"alpha\"", ["alpha"]),
+        ("tags: [\"alpha\", 'beta', \"bad,phantom,tag\"] # comment", ["alpha", "beta"]),
+        ("tags:\r\n  - 'alpha'\r\n  - \"beta\"", ["alpha", "beta"]),
+    ])
+    func crlfQuotedTags(_ header: String, _ expected: [String]) {
+        #expect(Frontmatter.tags(in: "---\r\n\(header)\r\n---\r\nBody\r\n") == expected)
+    }
+
     /// The filter has to be reached on this path: nothing else stops a note from
     /// declaring a bare number and putting it in the picker.
     @Test("Numbers declared as tags are still rejected")
