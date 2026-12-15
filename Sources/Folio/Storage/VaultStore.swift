@@ -122,8 +122,6 @@ final class VaultStore: ObservableObject {
     }
 
     private static let wikiRegex = try! NSRegularExpression(pattern: "\\[\\[([^\\]]+)\\]\\]")
-    private static let headingRegex = try! NSRegularExpression(
-        pattern: "^(#{1,6})\\s+(.+)$", options: [.anchorsMatchLines])
 
     /// - Parameter vault: the vault this window holds. `nil` means "whatever was
     ///   last open" — the launch case, and what a plain ⌘N gets.
@@ -769,9 +767,24 @@ final class VaultStore: ObservableObject {
                 context: ns.substring(with: ns.lineRange(for: m.range))
                     .trimmingCharacters(in: .whitespacesAndNewlines)))
         }
-        var tags = TagSyntax.tags(in: text)
-        tags.formUnion(Frontmatter.tags(in: text))
-        return (refs, Array(tags))
+        return (refs, Array(Self.indexedTags(in: text)))
+    }
+
+    nonisolated static func indexedTags(in text: String) -> Set<String> {
+        let ns = text as NSString
+        let syntax = MarkdownParser.syntaxRanges(in: text)
+        let excluded = syntax.excluded
+        let full = NSRange(location: 0, length: ns.length)
+        var tags = Set<String>()
+        TagSyntax.regex.enumerateMatches(in: text, range: full) { match, _, _ in
+            guard let match, !InlineMarkdown.overlaps(match.range, excluded) else { return }
+            tags.insert(ns.substring(with: match.range(at: 1)))
+        }
+        if let frontmatter = syntax.frontmatter {
+            let yaml = ns.substring(with: frontmatter).replacingOccurrences(of: "\r\n", with: "\n")
+            tags.formUnion(Frontmatter.tags(in: yaml))
+        }
+        return tags
     }
 
     // MARK: - Link resolution
@@ -1174,17 +1187,19 @@ final class VaultStore: ObservableObject {
         contentEdited()
     }
 
-    private func updateOutline() {
-        let ns = content as NSString
-        var items: [OutlineItem] = []
-        Self.headingRegex.enumerateMatches(in: content, range: NSRange(location: 0, length: ns.length)) { m, _, _ in
-            guard let m else { return }
-            items.append(OutlineItem(
-                level: m.range(at: 1).length,
-                title: ns.substring(with: m.range(at: 2)).trimmingCharacters(in: .whitespaces),
-                charIndex: m.range.location))
+    nonisolated static func outlineItems(in content: String) -> [OutlineItem] {
+        var ordinals: [String: Int] = [:]
+        return MarkdownParser.headings(in: content).map { heading in
+            let ordinal = ordinals[heading.title, default: 0]
+            ordinals[heading.title] = ordinal + 1
+            return OutlineItem(id: OutlineItem.ID(title: heading.title, ordinal: ordinal),
+                               level: heading.level, title: heading.title, charIndex: heading.anchor)
         }
-        outline = items
+    }
+
+    private func updateOutline() {
+        let items = Self.outlineItems(in: content)
+        if outline != items { outline = items }
     }
 
     private func updateBacklinks() {

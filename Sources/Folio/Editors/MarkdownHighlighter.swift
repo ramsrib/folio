@@ -15,7 +15,8 @@ enum MarkdownHighlighter {
     private static let ordered    = rx("^\\s*(\\d+[.)])\\s+")
     private static let boldStars  = rx("\\*\\*([^*\\n]+)\\*\\*")
     private static let italicStar = rx("(?<!\\*)\\*(?!\\*)([^*\\n]+)\\*(?!\\*)")
-    private static let inlineCode = rx("`([^`\\n]+)`")
+    private static let boldUnderscores = rx(#"(?<![\p{L}\p{N}_])__([^_\n]+)__(?![\p{L}\p{N}_])"#)
+    private static let italicUnderscore = rx(#"(?<![\p{L}\p{N}_])_([^_\n]+)_(?![\p{L}\p{N}_])"#)
     private static let strike     = rx("~~([^~\\n]+)~~")
     private static let mdLink     = rx("\\[([^\\]\\n]+)\\]\\(([^)\\n]+)\\)")
     private static let wiki       = rx("\\[\\[([^\\]\\n]+)\\]\\]")
@@ -42,22 +43,20 @@ enum MarkdownHighlighter {
         // Frontmatter is YAML, not Markdown: style it as metadata (mono, dimmed,
         // keys tinted) and — critically — exclude it from every Markdown rule
         // below. A YAML comment (`# deploy notes`) once rendered as a giant H1.
-        let fm = frontmatterRange(ns)
-        if let fm { styleFrontmatter(storage, ns, fm, theme, cursorLine) }
-        let content: NSRange = fm.map {
+        let syntax = MarkdownParser.syntaxRanges(in: text)
+        if let fm = syntax.frontmatter { styleFrontmatter(storage, ns, fm, theme, cursorLine) }
+        let content: NSRange = syntax.frontmatter.map {
             NSRange(location: NSMaxRange($0), length: ns.length - NSMaxRange($0))
         } ?? full
+        let excluded = syntax.excluded
+        let blockCode = syntax.blockCode
+        let nonProse = (blockCode + syntax.ignored).sorted { $0.location < $1.location }
 
-        // Block elements, line by line (tracks fenced code regions).
-        var fenced: [NSRange] = []
-        var inFence = false
         ns.enumerateSubstrings(in: content, options: .byLines) { sub, lineRange, _, _ in
+            guard !InlineMarkdown.overlaps(lineRange, blockCode) else { return }
             let line = sub ?? ns.substring(with: lineRange)
             let lineNS = NSRange(location: 0, length: (line as NSString).length)
             let trimmed = line.trimmingCharacters(in: .whitespaces)
-
-            if trimmed.hasPrefix("```") { inFence.toggle(); fenced.append(lineRange); return }
-            if inFence { fenced.append(lineRange); return }
 
             if let m = heading.firstMatch(in: line, range: lineNS) {
                 let level = m.range(at: 1).length
@@ -89,22 +88,35 @@ enum MarkdownHighlighter {
             }
         }
 
-        // Inline spans whose content is styled and delimiters dimmed. All scoped
-        // to `content` so frontmatter stays pure metadata.
-        inline(boldStars,  storage, text, content, cursorLine, [.font: theme.bold], theme.text)
-        inline(italicStar, storage, text, content, cursorLine, [.font: theme.italic], theme.text)
-        inline(strike,     storage, text, content, cursorLine, [.strikethroughStyle: NSUnderlineStyle.single.rawValue], theme.text)
-        inline(inlineCode, storage, text, content, cursorLine, [.font: theme.mono, .backgroundColor: Theme.codeBg], theme.text)
-        inline(highlight,  storage, text, content, cursorLine, [.backgroundColor: theme.inlineHighlight], theme.text)
+        // The inline passes share the parser's boundaries, so syntax inside
+        // a code example can't acquire decoration or a clickable target.
+        let styles: [(NSRegularExpression, [NSAttributedString.Key: Any])] = [
+            (boldStars, [.font: theme.bold]),
+            (boldUnderscores, [.font: theme.bold]),
+            (italicStar, [.font: theme.italic]),
+            (italicUnderscore, [.font: theme.italic]),
+            (strike, [.strikethroughStyle: NSUnderlineStyle.single.rawValue]),
+            (highlight, [.backgroundColor: theme.inlineHighlight]),
+        ]
+        for (regex, attributes) in styles {
+            inline(regex, storage, text, content, excluded, cursorLine, attributes, theme.text)
+        }
+        for span in syntax.inlineCode {
+            storage.addAttributes([.font: theme.mono, .backgroundColor: Theme.codeBg], range: span.body)
+            mark(storage, NSRange(location: span.whole.location, length: span.body.location - span.whole.location),
+                 cursorLine, theme.text)
+            mark(storage, NSRange(location: NSMaxRange(span.body), length: NSMaxRange(span.whole) - NSMaxRange(span.body)),
+                 cursorLine, theme.text)
+        }
 
         // Wikilinks: resolved (accent) vs unresolved (red); whole span clickable.
         wiki.enumerateMatches(in: text, range: content) { m, _, _ in
-            guard let m else { return }
+            guard let m, !InlineMarkdown.overlaps(m.range, excluded) else { return }
             let whole = m.range, content = m.range(at: 1)
-            let inner = ns.substring(with: content)
-            let resolved = resolveWikilink(inner)
+            let link = InlineMarkdown.Wikilink(ns.substring(with: content))
+            let resolved = (link.target.isEmpty && link.heading != nil) || resolveWikilink(link.target)
             storage.addAttribute(.foregroundColor, value: resolved ? Theme.accent : Theme.unresolved, range: content)
-            if let url = wikilinkURL(inner) { storage.addAttribute(.link, value: url, range: whole) }
+            if let url = link.url { storage.addAttribute(.link, value: url, range: whole) }
             mark(storage, NSRange(location: whole.location, length: 2), cursorLine, theme.text)              // [[
             mark(storage, NSRange(location: NSMaxRange(whole) - 2, length: 2), cursorLine, theme.text)       // ]]
         }
@@ -113,42 +125,30 @@ enum MarkdownHighlighter {
         mdLink.enumerateMatches(in: text, range: content) { m, _, _ in
             guard let m else { return }
             let whole = m.range, label = m.range(at: 1), dest = m.range(at: 2)
+            let opening = NSRange(location: whole.location, length: label.location - whole.location)
+            let trailing = NSRange(location: NSMaxRange(label), length: NSMaxRange(whole) - NSMaxRange(label))
+            guard !InlineMarkdown.overlaps(whole, nonProse),
+                  !InlineMarkdown.overlaps(opening, excluded),
+                  !InlineMarkdown.overlaps(trailing, excluded) else { return }
             storage.addAttributes([.foregroundColor: Theme.accent,
                                    .underlineStyle: NSUnderlineStyle.single.rawValue], range: label)
             if let url = URL(string: ns.substring(with: dest)) { storage.addAttribute(.link, value: url, range: label) }
-            mark(storage, NSRange(location: whole.location, length: label.location - whole.location), cursorLine, theme.text)
-            let tStart = NSMaxRange(label)
-            mark(storage, NSRange(location: tStart, length: NSMaxRange(whole) - tStart), cursorLine, theme.text)
+            mark(storage, opening, cursorLine, theme.text)
+            mark(storage, trailing, cursorLine, theme.text)
         }
 
         tag.enumerateMatches(in: text, range: content) { m, _, _ in
-            guard let m else { return }
+            guard let m, !InlineMarkdown.overlaps(m.range, excluded) else { return }
             storage.addAttribute(.foregroundColor, value: Theme.accent, range: m.range)
         }
 
-        for r in fenced { storage.addAttributes([.font: theme.mono, .backgroundColor: Theme.codeBg], range: r) }
+        for r in blockCode { storage.addAttributes([.font: theme.mono, .backgroundColor: Theme.codeBg], range: r) }
     }
 
     // MARK: Frontmatter
 
     private static let yamlKey = rx("^\\s*(-\\s+)?[A-Za-z0-9_.-]+(?=:)")
     private static let yamlCommentRx = rx("(^|\\s)#[^\\n]*")
-
-    /// The document's leading `--- … ---` block, including both fence lines,
-    /// or nil when the note has no (closed) frontmatter.
-    private static func frontmatterRange(_ ns: NSString) -> NSRange? {
-        guard ns.length >= 4, ns.substring(to: min(4, ns.length)).hasPrefix("---\n") else { return nil }
-        var result: NSRange?
-        var first = true
-        ns.enumerateSubstrings(in: NSRange(location: 0, length: ns.length), options: .byLines) { sub, lineRange, _, stop in
-            if first { first = false; return }   // the opening fence
-            if (sub ?? "").trimmingCharacters(in: .whitespaces) == "---" {
-                result = NSRange(location: 0, length: NSMaxRange(lineRange))
-                stop.pointee = true
-            }
-        }
-        return result
-    }
 
     /// Metadata styling: mono + dimmed base, keys tinted, YAML comments dimmest,
     /// and the `---` fences on the marker/reveal treatment like other syntax.
@@ -173,19 +173,11 @@ enum MarkdownHighlighter {
         }
     }
 
-    private static func wikilinkURL(_ inner: String) -> URL? {
-        var comps = URLComponents()
-        comps.scheme = "folio"
-        comps.host = "wikilink"
-        comps.queryItems = [URLQueryItem(name: "target", value: inner)]
-        return comps.url
-    }
-
     private static func inline(_ regex: NSRegularExpression, _ storage: NSTextStorage,
-                               _ text: String, _ full: NSRange, _ cursorLine: NSRange,
+                               _ text: String, _ full: NSRange, _ excluded: [NSRange], _ cursorLine: NSRange,
                                _ attrs: [NSAttributedString.Key: Any], _ bodyColor: NSColor) {
         regex.enumerateMatches(in: text, range: full) { m, _, _ in
-            guard let m else { return }
+            guard let m, !InlineMarkdown.overlaps(m.range, excluded) else { return }
             let whole = m.range
             let content = m.numberOfRanges > 1 ? m.range(at: 1) : whole
             guard content.location != NSNotFound else { return }

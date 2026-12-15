@@ -79,12 +79,14 @@ struct NoteTextRenderer {
         switch block.kind {
         case let .properties(props):        return propertiesBlock(props)
         case let .heading(level, text, anchor): return heading(level, text, anchor, isFirst: isFirst)
-        case let .paragraph(text):          return paragraph(text)
+        case let .paragraph(text):
+            if block.quoteDepth > 0 { return quote(text, depth: block.quoteDepth) }
+            return paragraph(text, listDepth: block.listContinuationDepth)
         case let .listItem(ordered, number, indent, text):
             return listItem(ordered: ordered, number: number, indent: indent, text: text)
         case let .task(checked, indent, text, checkboxIndex):
             return task(checked: checked, indent: indent, text: text, checkboxIndex: checkboxIndex)
-        case let .quote(text):              return quote(text)
+        case let .quote(text):              return quote(text, depth: block.quoteDepth)
         case let .callout(kind, title, body): return callout(kind: kind, title: title, body: body)
         case let .code(language, text):     return code(language: language, text: text)
         case .divider:                      return divider()
@@ -133,9 +135,14 @@ struct NoteTextRenderer {
         return attr
     }
 
-    private func paragraph(_ text: String) -> NSAttributedString {
+    private func paragraph(_ text: String, listDepth: Int? = nil) -> NSAttributedString {
         let attr = inline(text, font: body)
-        attr.addAttribute(.paragraphStyle, value: style(), range: attr.fullRange)
+        attr.addAttribute(.paragraphStyle, value: style { s in
+            if let listDepth {
+                s.firstLineHeadIndent = CGFloat(listDepth + 1) * listIndent
+                s.headIndent = s.firstLineHeadIndent
+            }
+        }, range: attr.fullRange)
         return attr
     }
 
@@ -179,14 +186,13 @@ struct NoteTextRenderer {
         return out
     }
 
-    private func quote(_ text: String) -> NSAttributedString {
-        let attr = inline(text, font: body)
+    private func quote(_ text: String, depth: Int) -> NSAttributedString {
+        let attr = inline(text, font: body, color: secondaryTextColor)
         attr.addAttributes([
-            .foregroundColor: secondaryTextColor,
             .folioDecoration: BlockDecoration.quote.boxed,
             .paragraphStyle: style { s in
-                s.firstLineHeadIndent = listIndent
-                s.headIndent = listIndent
+                s.firstLineHeadIndent = CGFloat(depth) * listIndent
+                s.headIndent = s.firstLineHeadIndent
             },
         ], range: attr.fullRange)
         return attr
@@ -319,25 +325,17 @@ struct NoteTextRenderer {
         return attributed
     }
 
-    /// One line of inline Markdown → `NSAttributedString`, with bold/italic/code/
-    /// strikethrough and links resolved. Mirrors `InlineMarkdown` (which produces
-    /// the SwiftUI flavor for iOS) but maps runs onto AppKit attributes directly.
-    private func inline(_ raw: String, font: NSFont) -> NSMutableAttributedString {
-        let source = InlineMarkdown.transform(raw)
-        let options = AttributedString.MarkdownParsingOptions(
-            allowsExtendedAttributes: true,
-            interpretedSyntax: .inlineOnlyPreservingWhitespace,
-            failurePolicy: .returnPartiallyParsedIfPossible)
-        guard let parsed = try? AttributedString(markdown: source, options: options) else {
-            return withSoftBreaks(NSMutableAttributedString(
-                string: raw, attributes: [.font: font, .foregroundColor: textColor]))
-        }
-
+    /// Map the shared cached parse onto the font and colors of this block.
+    private func inline(_ raw: String, font: NSFont, color: NSColor? = nil) -> NSMutableAttributedString {
+        let parsed = InlineMarkdown.parsed(raw)
         let out = NSMutableAttributedString()
         for run in parsed.runs {
             let text = String(parsed[run.range].characters)
             let intent = run.inlinePresentationIntent ?? []
-            var attrs: [NSAttributedString.Key: Any] = [.foregroundColor: textColor]
+            var attrs: [NSAttributedString.Key: Any] = [.foregroundColor: color ?? textColor]
+            if run.foregroundColor == InlineMarkdown.tagColor {
+                attrs[.foregroundColor] = NSColor.controlAccentColor.withAlphaComponent(0.85)
+            }
 
             if intent.contains(.code) {
                 attrs[.font] = NSFont.monospacedSystemFont(ofSize: font.pointSize * Typography.inlineCode,
