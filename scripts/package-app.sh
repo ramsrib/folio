@@ -6,8 +6,11 @@ set -euo pipefail
 APP_NAME="Folio"
 BUNDLE_ID="com.sriramb.folio"
 # scripts/release.sh passes the version being released; it then asserts the
-# built Info.plist matches, so this default only applies to local builds.
-VERSION="${MARKETING_VERSION:-0.1.0}"
+# built Info.plist matches, so this default only applies to local builds, which
+# report the last released version rather than a number nobody shipped.
+LAST_TAG="$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)"
+VERSION="${MARKETING_VERSION:-${LAST_TAG#v}}"
+VERSION="${VERSION:-0.0.0}"
 CONFIG="${1:-release}"
 
 if [[ ! -f Package.swift ]]; then

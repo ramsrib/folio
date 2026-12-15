@@ -1,0 +1,24 @@
+# Run the SwiftPM suite on every push and pull request, so a red suite shows up
+# when it lands rather than at the next release (whose preflight runs the same
+# `swift test`). The iOS suites need a simulator and stay manual: RELEASE.md.
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: xcode-27   # the release runner, so tests run on the toolchain that ships
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build
+        run: swift build
+      - name: Test
+        run: swift test
