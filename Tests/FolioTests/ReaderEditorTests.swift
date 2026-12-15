@@ -1,0 +1,109 @@
+import AppKit
+import SwiftUI
+import Testing
+@testable import Folio
+
+@MainActor
+@Suite("Live Preview")
+struct ReaderEditorTests {
+    private let theme = Theme(bodySize: 19, family: .system)
+
+    @Test("Writing and reading use the same heading font, tracking and leading")
+    func headingMetrics() throws {
+        let source = "### Measurements"
+        let reader = NoteTextRenderer(bodySize: theme.bodySize, family: theme.family, contentWidth: 660)
+        let rendered = reader.render(MarkdownParser.parse(source))
+        let editor = NSTextStorage(string: source)
+        EditorSyntaxStyler().apply(to: editor, theme: theme, caret: 0) { _ in false }
+        let read = rendered.attributes(at: 0, effectiveRange: nil)
+        let write = editor.attributes(at: 4, effectiveRange: nil)
+        #expect(read[.font] as? NSFont == write[.font] as? NSFont)
+        #expect(read[.kern] as? CGFloat == write[.kern] as? CGFloat)
+        #expect((read[.paragraphStyle] as? NSParagraphStyle)?.lineSpacing
+                == (write[.paragraphStyle] as? NSParagraphStyle)?.lineSpacing)
+    }
+
+    @Test("Moving the caret reveals the new line and leaves unrelated styling alone")
+    func movesCaretBetweenParagraphs() {
+        let storage = NSTextStorage(string: "**one**\n**two**\n**three**\n")
+        let styler = EditorSyntaxStyler()
+        styler.apply(to: storage, theme: theme, caret: 0) { _ in false }
+        #expect(storage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor == theme.text)
+        #expect(storage.attribute(.foregroundColor, at: 8, effectiveRange: nil) as? NSColor == Theme.marker)
+        storage.addAttribute(.foregroundColor, value: NSColor.systemMint, range: NSRange(location: 17, length: 1))
+        styler.apply(to: storage, theme: theme, caret: 9) { _ in false }
+        #expect(storage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor == Theme.marker)
+        #expect(storage.attribute(.foregroundColor, at: 8, effectiveRange: nil) as? NSColor == theme.text)
+        #expect(storage.attribute(.foregroundColor, at: 17, effectiveRange: nil) as? NSColor == NSColor.systemMint)
+    }
+
+    @Test("TextKit 2 editing restyles the typed link without touching a distant paragraph")
+    func editsThroughTextView() throws {
+        let tv = MarkdownTextView(usingTextLayoutManager: true)
+        tv.isRichText = true
+        tv.isAutomaticTextCompletionEnabled = false
+        var text = "Heading\nplain\n\n**keep**\n"
+        let editor = LivePreviewEditor(text: Binding(get: { text }, set: { text = $0 }), scrollTo: .constant(nil),
+                                       onChange: {}, resolveWikilink: { _ in false }, noteNames: { [] },
+                                       onOpenLink: { _ in false }, theme: theme, find: FindModel())
+        let coordinator = editor.makeCoordinator()
+        tv.delegate = coordinator
+        coordinator.textView = tv
+        tv.string = text
+        let storage = try #require(tv.textStorage)
+        storage.delegate = coordinator
+        coordinator.highlight(full: true)
+
+        let distant = (text as NSString).range(of: "keep")
+        storage.addAttribute(.foregroundColor, value: NSColor.systemMint, range: distant)
+        let replace = (text as NSString).range(of: "plain")
+        tv.setSelectedRange(replace)
+        tv.insertText("[now](#heading)", replacementRange: replace)
+        #expect(tv.textLayoutManager != nil)
+        #expect(text == "Heading\n[now](#heading)\n\n**keep**\n")
+        #expect(storage.attribute(.link, at: replace.location + 1, effectiveRange: nil) as? URL
+                == URL(string: "#heading"))
+        let shifted = (text as NSString).range(of: "keep")
+        #expect(storage.attribute(.foregroundColor, at: shifted.location, effectiveRange: nil) as? NSColor
+                == NSColor.systemMint)
+    }
+
+    @Test("Edits inside YAML and fences and edits to delimiters give the same style as opening the note")
+    func incrementalMatchesFullPass() throws {
+        let fence = String(repeating: "\u{60}", count: 3)
+        let storage = NSTextStorage(string: "---\n# Metadata\nkey: value\n---\n\n\(fence)swift\n# Code\n\(fence)\n\n### Out\n")
+        let styler = EditorSyntaxStyler()
+        styler.apply(to: storage, theme: theme, caret: 0) { _ in false }
+        let edits = [
+            ("value", "new"),
+            ("# Code", "# Still code\n**bold in code**"),
+            ("\(fence)swift", "\(fence)text"),
+            ("\(fence)text", "paragraph"),
+            ("paragraph", "\(fence)swift"),
+            ("---", "--"),
+            ("--", "---"),
+            ("### Out", "## First\n\n### Second"),
+            ("\n\n### Second", " and second"),
+        ]
+        for (old, new) in edits {
+            let range = (storage.string as NSString).range(of: old)
+            try #require(range.location != NSNotFound)
+            storage.replaceCharacters(in: range, with: new)
+            let replacement = NSRange(location: range.location, length: (new as NSString).length)
+            styler.recordEdit(in: storage.string as NSString, range: replacement, delta: replacement.length - range.length)
+            let caret = replacement.upperBound
+            styler.apply(to: storage, theme: theme, caret: caret) { _ in false }
+            let fresh = NSTextStorage(string: storage.string)
+            EditorSyntaxStyler().apply(to: fresh, theme: theme, caret: caret) { _ in false }
+            #expect(storage.isEqual(to: fresh), "Styling after replacing \(old) with \(new)")
+        }
+    }
+
+    @Test("Find matches are literal and report UTF-16 offsets in display order")
+    func findRanges() {
+        let page = "🗒️ Link link. LINK"
+        let ranges = FindModel.ranges(of: "link", in: page, options: [.caseInsensitive])
+        #expect(ranges.map { (page as NSString).substring(with: $0) } == ["Link", "link", "LINK"])
+        #expect(FindModel.ranges(of: "link.", in: page, options: []) == [(page as NSString).range(of: "link.")])
+    }
+}

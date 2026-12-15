@@ -23,29 +23,7 @@ final class MarkdownTextView: NSTextView {
     /// Center the text in a readable column by padding the container insets.
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
-        applyReadableInset()
-    }
-
-    /// Size and center the writing column. Container width first, then the inset:
-    /// letting `widthTracksTextView` derive the width would re-wrap the text from
-    /// the stale inset on every resize (see the reader's `applyReadableInset`).
-    func applyReadableInset() {
-        let margin = sideMargin
-        let available = max(bounds.width - margin * 2, 200)
-        let column = min(readableWidth, available)
-        if let container = textContainer, abs(container.size.width - column) > 0.5 {
-            container.size = NSSize(width: column, height: CGFloat.greatestFiniteMagnitude)
-        }
-        let inset = max(margin, ((bounds.width - column) / 2).rounded())
-        if abs(textContainerInset.width - inset) > 0.5 {
-            textContainerInset = NSSize(width: inset, height: textContainerInset.height)
-        }
-    }
-
-    /// Matches the reader: a floor in column mode, a real margin in full width.
-    private var sideMargin: CGFloat {
-        guard !readableWidth.isFinite else { return 28 }
-        return min(120, max(64, (bounds.width * 0.06).rounded()))
+        applyReadableInset(width: readableWidth)
     }
 
     /// Invoked on ⌘F so the editor opens the *same* shared find bar as Reading mode
@@ -68,30 +46,19 @@ final class MarkdownTextView: NSTextView {
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
         guard isEditable, selectedRange().length == 0,
-              let lm = layoutManager, textContainer != nil else { return }
-        let length = (string as NSString).length
+              let layout = textLayoutManager, let content = layout.textContentManager else { return }
         let caret = selectedRange().location
-        // NEVER force layout from inside a draw pass: querying an un-laid-out
-        // glyph's fragment rect triggers reentrant layout and AppKit abandons
-        // the pass — the editor rendered *blank* on larger documents until a
-        // click forced a redisplay. If the caret's region isn't laid out yet,
-        // skip the wash; the next natural redraw draws it.
-        let laidOut = lm.firstUnlaidCharacterIndex()
-        var lineRect: NSRect
-        if length == 0 || caret >= length {
-            guard laidOut >= length else { return }
-            lineRect = lm.extraLineFragmentRect
-            if lineRect.isEmpty, length > 0 {
-                let glyph = lm.glyphIndexForCharacter(at: length - 1)
-                lineRect = lm.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-            }
-        } else {
-            guard caret < laidOut else { return }
-            let glyph = lm.glyphIndexForCharacter(at: caret)
-            lineRect = lm.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-        }
-        guard !lineRect.isEmpty else { return }
-        var wash = lineRect.offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
+        guard let location = content.location(layout.documentRange.location, offsetBy: caret),
+              let fragment = layout.textLayoutFragment(for: location),
+              fragment.state == .layoutAvailable else { return }
+        // Inspect only lines TextKit already laid out. Forcing layout while
+        // drawing can re-enter AppKit and leave the editor blank.
+        let offset = content.offset(from: fragment.rangeInElement.location, to: location)
+        guard let line = fragment.textLineFragments.first(where: { NSLocationInRange(offset, $0.characterRange) })
+            ?? fragment.textLineFragments.last else { return }
+        let frame = fragment.layoutFragmentFrame
+        var wash = line.typographicBounds.offsetBy(dx: frame.minX + textContainerOrigin.x,
+                                                  dy: frame.minY + textContainerOrigin.y)
         wash.origin.x = 0
         wash.size.width = bounds.width
         guard wash.intersects(rect) else { return }

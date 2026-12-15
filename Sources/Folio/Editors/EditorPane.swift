@@ -134,11 +134,11 @@ struct EditorPane: View {
                     .zIndex(1)
             }
             if settings.showInlineTitle {
-                NoteTitleField()
-                    .frame(maxWidth: 720, alignment: .leading)
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, find.active ? 10 : 28)
-                    .padding(.bottom, 2)
+                NoteTitleColumn(width: settings.columnWidth) {
+                    NoteTitleField()
+                }
+                .padding(.top, find.active ? 10 : 28)
+                .padding(.bottom, 2)
             }
             // NoteReader stays mounted (hidden) while writing: remounting it on
             // every mode switch paid an empty frame + full parse + full document
