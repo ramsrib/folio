@@ -319,25 +319,17 @@ struct NoteTextRenderer {
         return attributed
     }
 
-    /// One line of inline Markdown → `NSAttributedString`, with bold/italic/code/
-    /// strikethrough and links resolved. Mirrors `InlineMarkdown` (which produces
-    /// the SwiftUI flavor for iOS) but maps runs onto AppKit attributes directly.
-    private func inline(_ raw: String, font: NSFont) -> NSMutableAttributedString {
-        let source = InlineMarkdown.transform(raw)
-        let options = AttributedString.MarkdownParsingOptions(
-            allowsExtendedAttributes: true,
-            interpretedSyntax: .inlineOnlyPreservingWhitespace,
-            failurePolicy: .returnPartiallyParsedIfPossible)
-        guard let parsed = try? AttributedString(markdown: source, options: options) else {
-            return withSoftBreaks(NSMutableAttributedString(
-                string: raw, attributes: [.font: font, .foregroundColor: textColor]))
-        }
-
+    /// Map the shared cached parse onto the font and colors of this block.
+    private func inline(_ raw: String, font: NSFont, color: NSColor? = nil) -> NSMutableAttributedString {
+        let parsed = InlineMarkdown.parsed(raw)
         let out = NSMutableAttributedString()
         for run in parsed.runs {
             let text = String(parsed[run.range].characters)
             let intent = run.inlinePresentationIntent ?? []
-            var attrs: [NSAttributedString.Key: Any] = [.foregroundColor: textColor]
+            var attrs: [NSAttributedString.Key: Any] = [.foregroundColor: color ?? textColor]
+            if run.foregroundColor == InlineMarkdown.tagColor {
+                attrs[.foregroundColor] = NSColor.controlAccentColor.withAlphaComponent(0.85)
+            }
 
             if intent.contains(.code) {
                 attrs[.font] = NSFont.monospacedSystemFont(ofSize: font.pointSize * Typography.inlineCode,
