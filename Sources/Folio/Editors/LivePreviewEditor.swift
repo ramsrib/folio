@@ -31,7 +31,7 @@ struct LivePreviewEditor: NSViewRepresentable {
         scroll.drawsBackground = false
         scroll.autohidesScrollers = true
 
-        let tv = MarkdownTextView(frame: .zero)
+        let tv = MarkdownTextView(usingTextLayoutManager: true)
         tv.delegate = context.coordinator
         tv.allowsUndo = true
         tv.isRichText = true
@@ -39,7 +39,7 @@ struct LivePreviewEditor: NSViewRepresentable {
         tv.isAutomaticDashSubstitutionEnabled = false
         tv.isAutomaticTextReplacementEnabled = false
         tv.isAutomaticSpellingCorrectionEnabled = false
-        tv.textContainerInset = NSSize(width: 22, height: 18)
+        tv.textContainerInset = NSSize(width: 32, height: 28)
         tv.backgroundColor = background
         tv.applySelectionHighlight(selectionHighlight)
         tv.applyCaretColor(caretColor)
@@ -55,12 +55,6 @@ struct LivePreviewEditor: NSViewRepresentable {
         tv.textContainer?.widthTracksTextView = false
         tv.textContainer?.heightTracksTextView = false
         tv.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
-        // Lay out lazily: without this, NSTextView lays out the ENTIRE document
-        // before first display — seconds of "switching to edit mode" on large
-        // notes. TextKit's own LazyVStack trade: estimated heights while
-        // scrolling far, exact everywhere you've been.
-        tv.layoutManager?.allowsNonContiguousLayout = true
-
         tv.noteNames = noteNames
         tv.onClickLink = onOpenLink
         tv.previewProvider = previewForLink
@@ -70,7 +64,8 @@ struct LivePreviewEditor: NSViewRepresentable {
 
         scroll.documentView = tv
         context.coordinator.textView = tv
-        context.coordinator.highlight()
+        tv.textStorage?.delegate = context.coordinator
+        context.coordinator.highlight(full: true)
         return scroll
     }
 
@@ -83,15 +78,15 @@ struct LivePreviewEditor: NSViewRepresentable {
         if tv.backgroundColor != background { tv.backgroundColor = background }
         tv.applySelectionHighlight(selectionHighlight)
         tv.applyCaretColor(caretColor)
-        if tv.readableWidth != readableWidth { tv.readableWidth = readableWidth; tv.applyReadableInset() }
+        if tv.readableWidth != readableWidth { tv.readableWidth = readableWidth; tv.applyReadableInset(width: readableWidth) }
 
-        // ⌘+/⌘− or a reading-font change while writing: restyle in place.
-        if context.coordinator.appliedTheme != theme {
-            apply(theme, to: tv)
-            context.coordinator.highlight()
-        }
-
-        if tv.string != text {                  // external change (file switch / disk reload)
+        let coordinator = context.coordinator
+        let themeChanged = coordinator.appliedTheme != theme
+        if themeChanged { apply(theme, to: tv) }
+        let replaced = tv.string != text
+        if replaced {                          // external change (file switch / disk reload)
+            coordinator.replacingDocument = true
+            defer { coordinator.replacingDocument = false }
             // Does not go through `textDidChange`, so bump the revision here too —
             // this is the note-switch half of the stale-highlight bug.
             context.coordinator.documentRevision &+= 1
@@ -99,16 +94,17 @@ struct LivePreviewEditor: NSViewRepresentable {
             let prev = tv.selectedRange()
             tv.string = text
             tv.setSelectedRange(NSRange(location: min(prev.location, len), length: 0))
-            context.coordinator.highlight()
         }
+        if replaced || themeChanged { coordinator.highlight(full: true) }
 
         if let idx = scrollTo {                  // outline click → scroll to heading
             let len = (tv.string as NSString).length
             let loc = min(max(idx, 0), len)
             tv.setSelectedRange(NSRange(location: loc, length: 0))
             tv.scrollRangeToVisible(NSRange(location: loc, length: 0))
-            context.coordinator.highlight()
-            DispatchQueue.main.async { scrollTo = nil }
+            DispatchQueue.main.async {
+                if scrollTo == idx { scrollTo = nil }
+            }
         }
 
         tv.onFind = { [find] in find.open() }
@@ -133,7 +129,8 @@ struct LivePreviewEditor: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
-    final class Coordinator: NSObject, NSTextViewDelegate {
+    @MainActor
+    final class Coordinator: NSObject, NSTextViewDelegate, @preconcurrency NSTextStorageDelegate {
         var parent: LivePreviewEditor
         weak var textView: MarkdownTextView?
         var lastFindActive = false   // detect find-bar close → refocus the editor
@@ -149,6 +146,8 @@ struct LivePreviewEditor: NSViewRepresentable {
         /// The theme the text view was last styled with, so `updateNSView` only
         /// restyles when the user actually changed size or family.
         var appliedTheme: Theme?
+        var replacingDocument = false
+        private let styler = EditorSyntaxStyler()
         init(_ parent: LivePreviewEditor) { self.parent = parent }
 
         // MARK: Find (driven by the shared FindModel)
@@ -166,14 +165,13 @@ struct LivePreviewEditor: NSViewRepresentable {
                 if find.total != 0 { DispatchQueue.main.async { find.total = 0 } }
                 return
             }
-            let text = tv.string as NSString
             // The palette is part of what was painted, so a theme switch with find
             // open has to repaint — otherwise the old wash (and Paper's ink) stay.
             let highlightKey = "\(find.caseSensitive)|\(documentRevision)|\(find.query)"
                 + "|\(parent.findMatch.background.hashValue)"
             if highlightKey != lastHighlightKey {
                 lastHighlightKey = highlightKey
-                findRanges = ranges(of: find.query, in: text, options: find.options)
+                findRanges = FindModel.ranges(of: find.query, in: tv.string, options: find.options)
                 highlightAll(tv, ranges: findRanges)
                 let count = findRanges.count
                 DispatchQueue.main.async {
@@ -191,42 +189,30 @@ struct LivePreviewEditor: NSViewRepresentable {
             }
         }
 
-        private func ranges(of query: String, in text: NSString, options: NSString.CompareOptions) -> [NSRange] {
-            guard !query.isEmpty, text.length > 0 else { return [] }
-            var result: [NSRange] = []
-            var searchRange = NSRange(location: 0, length: text.length)
-            while searchRange.length > 0 {
-                let r = text.range(of: query, options: options, range: searchRange)
-                if r.location == NSNotFound { break }
-                result.append(r)
-                let nextLoc = r.location + max(r.length, 1)
-                if nextLoc >= text.length { break }
-                searchRange = NSRange(location: nextLoc, length: text.length - nextLoc)
-            }
-            return result
-        }
-
-        /// Non-destructive highlight via layout-manager temporary attributes, so it
-        /// never touches the text storage (keeps the buffer lossless) and coexists
-        /// with the Markdown syntax highlighting.
+        /// Rendering attributes leave the literal buffer and its syntax intact.
         private func highlightAll(_ tv: NSTextView, ranges: [NSRange]) {
-            guard let lm = tv.layoutManager else { return }
+            guard let layout = tv.textLayoutManager else { return }
             clearFindHighlight(tv)
             let style = parent.findMatch
-            var attrs: [NSAttributedString.Key: Any] = [.backgroundColor: style.background]
-            if let ink = style.foreground { attrs[.foregroundColor] = ink }
             for r in ranges {
-                lm.addTemporaryAttributes(attrs, forCharacterRange: r)
+                guard let range = layout.textRange(for: r) else { continue }
+                layout.addRenderingAttribute(.backgroundColor, value: style.background, for: range)
+                if let ink = style.foreground {
+                    layout.addRenderingAttribute(.foregroundColor, value: ink, for: range)
+                }
             }
         }
 
         private func clearFindHighlight(_ tv: NSTextView) {
-            guard let lm = tv.layoutManager else { return }
-            let full = NSRange(location: 0, length: (tv.string as NSString).length)
-            lm.removeTemporaryAttribute(.backgroundColor, forCharacterRange: full)
-            // A marker-pen highlight also darkens the text under it; leaving that
-            // behind would strand near-black ink on the page after the find closes.
-            lm.removeTemporaryAttribute(.foregroundColor, forCharacterRange: full)
+            guard let layout = tv.textLayoutManager else { return }
+            layout.removeRenderingAttribute(.backgroundColor, for: layout.documentRange)
+            layout.removeRenderingAttribute(.foregroundColor, for: layout.documentRange)
+        }
+
+        func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
+                         range editedRange: NSRange, changeInLength delta: Int) {
+            guard editedMask.contains(.editedCharacters), !replacingDocument else { return }
+            styler.recordEdit(in: textStorage.string as NSString, range: editedRange, delta: delta)
         }
 
         func textDidChange(_ notification: Notification) {
@@ -237,30 +223,17 @@ struct LivePreviewEditor: NSViewRepresentable {
             parent.onChange()
         }
 
-        /// The cursor line of the last full highlight pass. Marker reveal is the
-        /// only thing that depends on the caret, so a caret move *within* the
-        /// same line changes nothing — skip the whole-document restyle (which is
-        /// what made arrowing around large notes feel sticky).
-        private var lastCursorLine = NSRange(location: NSNotFound, length: 0)
-
         func textViewDidChangeSelection(_ notification: Notification) {
-            guard let tv = textView else { return }
-            let ns = tv.string as NSString
-            let loc = min(tv.selectedRange().location, ns.length)
-            let line = ns.lineRange(for: NSRange(location: loc, length: 0))
-            if line != lastCursorLine { highlight() }   // reveal moved to another line
+            guard let tv = textView, !replacingDocument else { return }
+            if !styler.hasPendingEdit { highlight() }
             tv.needsDisplay = true   // move the current-line wash with the caret
         }
 
-        func highlight() {
-            guard let tv = textView, let storage = tv.textStorage else { return }
-            let ns = tv.string as NSString
-            let loc = min(tv.selectedRange().location, ns.length)
-            let lineRange = ns.lineRange(for: NSRange(location: loc, length: 0))
-            lastCursorLine = lineRange
+        func highlight(full: Bool = false) {
+            guard let tv = textView, let storage = tv.textStorage, !tv.hasMarkedText() else { return }
             appliedTheme = parent.theme
-            MarkdownHighlighter.apply(to: storage, theme: parent.theme, cursorLine: lineRange,
-                                      resolveWikilink: parent.resolveWikilink)
+            styler.apply(to: storage, theme: parent.theme, caret: tv.selectedRange().location,
+                         full: full, resolveWikilink: parent.resolveWikilink)
         }
 
         /// Provide note-name completions inside a `[[ … ]]` context.

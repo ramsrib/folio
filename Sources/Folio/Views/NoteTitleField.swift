@@ -11,13 +11,15 @@ struct NoteTitleField: View {
     @State private var title = ""
     @FocusState private var focused: Bool
 
-    private let titleFont = Font.system(size: 30, weight: .bold, design: .rounded)
+    private var titleSize: CGFloat { Typography.headingSize(1, body: settings.bodyFontSize) }
+    private var titleFont: Font { .system(size: titleSize, weight: .bold, design: settings.readingFont.design) }
 
     var body: some View {
         Group {
             if ui.mode == .read {
                 Text(title.isEmpty ? "Untitled" : title)
                     .font(titleFont)
+                    .tracking(Typography.tracking(forSize: titleSize))
                     .foregroundStyle(title.isEmpty ? .secondary : .primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -26,6 +28,7 @@ struct NoteTitleField: View {
                 TextField("Untitled", text: $title)
                     .textFieldStyle(.plain)
                     .font(titleFont)
+                    .tracking(Typography.tracking(forSize: titleSize))
                     .focused($focused)
                     .onSubmit(commit)
                     // NSTextField edits through the window's shared field editor,
@@ -48,5 +51,27 @@ struct NoteTitleField: View {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty, trimmed != current { vault.rename(sel, to: trimmed) }
         else { load() }
+    }
+}
+
+
+/// The title and the text container share the column's inset and content width.
+struct NoteTitleColumn: Layout {
+    let width: CGFloat
+    private let linePadding: CGFloat = 5   // NSTextContainer's line-fragment padding
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let title = subviews.first else { return .zero }
+        let available = proposal.width ?? title.sizeThatFits(.unspecified).width + 64
+        let metrics = Typography.columnMetrics(in: available, preferred: width)
+        let size = title.sizeThatFits(ProposedViewSize(width: metrics.width - 2 * linePadding, height: nil))
+        return CGSize(width: available, height: size.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let metrics = Typography.columnMetrics(in: bounds.width, preferred: width)
+        subviews.first?.place(at: CGPoint(x: bounds.minX + metrics.inset + linePadding, y: bounds.minY),
+                              anchor: .topLeading,
+                              proposal: ProposedViewSize(width: metrics.width - 2 * linePadding, height: bounds.height))
     }
 }

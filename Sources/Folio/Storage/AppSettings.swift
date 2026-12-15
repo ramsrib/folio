@@ -107,6 +107,7 @@ final class AppSettings: ObservableObject {
     /// the tab already names the note, so the heading mostly costs vertical
     /// space. It's the rename-in-place affordance too, though, so it stays a
     /// toggle (like Obsidian's "Show inline title") rather than going away.
+    @Published var loadRemoteImages: Bool { didSet { d.set(loadRemoteImages, forKey: FolioDefaults.loadRemoteImages.key) } }
     @Published var showInlineTitle: Bool { didSet { d.set(showInlineTitle, forKey: FolioDefaults.showInlineTitle.key) } }
     @Published var lineBreaks: LineBreakMode { didSet { d.set(lineBreaks.rawValue, forKey: FolioDefaults.lineBreaks.key) } }
     /// Let the note fill the pane instead of sitting in a measured column. A wide
@@ -143,6 +144,7 @@ final class AppSettings: ObservableObject {
         // ~660pt at 17pt body ≈ 70–75 characters per line — the long-form
         // sweet spot (60–75); the old 720 default ran ~85 and read wide.
         readableWidth = d.object(forKey: FolioDefaults.readableWidth.key) as? Double ?? 660
+        loadRemoteImages = d.object(forKey: FolioDefaults.loadRemoteImages.key) as? Bool ?? true
         showInlineTitle = d.object(forKey: FolioDefaults.showInlineTitle.key) as? Bool ?? false
         // Migration from the old Bool, which defaulted to true. Only `false` is
         // evidence of an actual choice — `true` is indistinguishable from the

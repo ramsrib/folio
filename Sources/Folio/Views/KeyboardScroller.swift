@@ -1,9 +1,7 @@
-import SwiftUI
 import AppKit
 
-/// Vim-style keyboard navigation for Reading mode. Attached inside the reading
-/// scroll view, so it's installed only while Reading mode is on screen and torn
-/// down when you switch to writing.
+/// Vim-style keyboard navigation for the reader's scroll view. The reader stays
+/// mounted in Writing mode, so the monitor checks visibility before handling keys.
 ///
 /// Keys:
 ///   j / k          line down / up
@@ -17,44 +15,24 @@ import AppKit
 /// held key glides continuously. Keystrokes are ignored while an *editable* text
 /// responder is focused (so the command palette and editable fields keep working);
 /// ⌘/⌥ shortcuts always pass straight through.
-struct KeyboardScroller: NSViewRepresentable {
-    var step: CGFloat = 56
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        let coord = context.coordinator
-        let step = self.step
-        DispatchQueue.main.async { coord.scrollView = view.enclosingScrollView }
-
-        coord.installMonitor(step: step)
-
-        return view
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {
-        let coord = context.coordinator
-        DispatchQueue.main.async { coord.scrollView = nsView.enclosingScrollView }
-    }
-
-    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
-        coordinator.removeMonitor()
+enum KeyboardScroller {
+    static func canScroll(isActive: Bool, paletteShown: Bool) -> Bool {
+        isActive && !paletteShown
     }
 
     final class Coordinator {
         weak var scrollView: NSScrollView?
         var monitor: Any?
+        var canScroll: () -> Bool = { false }
         private var target: CGPoint = .zero
         private var timer: Timer?
         private var pendingG = false
 
-        /// Install the key monitor. Called by `makeNSView` and by Reading mode's
-        /// text view, which owns its scroll view directly.
         func installMonitor(step: CGFloat = 56) {
             guard monitor == nil else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                guard let self, let scroll = self.scrollView, event.window === scroll.window else { return event }
+                guard let self, self.canScroll(), let scroll = self.scrollView,
+                      let window = scroll.window, event.window === window else { return event }
                 // Don't hijack typing — but only step aside for *editable* responders
                 // (palette search, the editor); read-only text selection still scrolls.
                 if let text = scroll.window?.firstResponder as? NSText, text.isEditable { return event }
@@ -143,7 +121,10 @@ struct KeyboardScroller: NSViewRepresentable {
         }
 
         private func tick() {
-            guard let scroll = scrollView else { return stop() }
+            guard canScroll(), let scroll = scrollView else {
+                pendingG = false
+                return stop()
+            }
             let clip = scroll.contentView
             clampTarget()
             let cur = clip.bounds.origin
@@ -160,6 +141,11 @@ struct KeyboardScroller: NSViewRepresentable {
         }
 
         private func stop() { timer?.invalidate(); timer = nil }
+
+        func cancelScroll() {
+            stop()
+            pendingG = false
+        }
 
         func removeMonitor() {
             if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }

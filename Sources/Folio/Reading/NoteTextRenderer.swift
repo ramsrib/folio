@@ -46,8 +46,8 @@ struct NoteTextRenderer {
     /// Body and dimmed text, from the theme — Paper's dark side warms both.
     var textColor: NSColor = .labelColor
     var secondaryTextColor: NSColor = .secondaryLabelColor
-    /// Resolves a relative image path against the note/vault.
-    var loadImage: (String) -> NSImage? = { _ in nil }
+    var onOpenLink: (URL) -> Bool = { _ in false }
+    var onToggleTask: (Int) -> Void = { _ in }
 
     private var lineSpacing: CGFloat { bodySize * Typography.lineSpacing }
     private var blockSpacing: CGFloat { bodySize * Typography.blockSpacing }
@@ -121,13 +121,13 @@ struct NoteTextRenderer {
 
     private func heading(_ level: Int, _ text: String, _ anchor: Int, isFirst: Bool) -> NSAttributedString {
         let size = Typography.headingSize(level, body: bodySize)
-        let font = family.nsFont(size: size, weight: level <= 2 ? .bold : .semibold)
+        let font = Typography.headingFont(level, body: bodySize, family: family)
         let attr = inline(text, font: font)
         attr.addAttributes([
             .kern: Typography.tracking(forSize: size),
             .folioAnchor: anchor,
             .paragraphStyle: style { s in
-                s.lineSpacing = size * Typography.headingLineSpacing
+                s.lineSpacing = Typography.headingLeading(level, body: bodySize)
                 s.paragraphSpacingBefore = isFirst
                     ? 0 : bodySize * Typography.headingTopPadding(level: level)
             },
@@ -158,22 +158,17 @@ struct NoteTextRenderer {
     }
 
     private func task(checked: Bool, indent: Int, text: String, checkboxIndex: Int) -> NSAttributedString {
-        let symbol = checked ? "checkmark.square.fill" : "square"
-        let tint: NSColor = checked ? .controlAccentColor : secondaryTextColor
-        let out = NSMutableAttributedString()
-        if let box = symbolAttachment(symbol, size: bodySize * 0.94, tint: tint) {
-            out.append(box)
-        } else {
-            out.append(NSAttributedString(string: checked ? "☑" : "☐", attributes: [.font: body]))
+        let label = inline(text, font: body)
+        let box = TaskCheckboxAttachment(label: label.string, checked: checked,
+                                         size: bodySize * 0.94, tint: secondaryTextColor) {
+            onToggleTask(checkboxIndex)
         }
-        // The checkbox character carries the click target, and copies as what
-        // it looks like rather than as an object-replacement character.
+        let out = NSMutableAttributedString(attachment: box)
+        // The checkbox character carries the click target and its copy text.
         out.addAttributes([.folioCheckbox: checkboxIndex,
-                           .folioSource: checked ? "☑" : "☐"],
-                          range: NSRange(location: 0, length: out.length))
+                           .folioSource: checked ? "☑" : "☐"], range: out.fullRange)
         out.append(NSAttributedString(string: "\t", attributes: [.font: body]))
 
-        let label = inline(text, font: body)
         if checked {
             label.addAttributes([
                 .strikethroughStyle: NSUnderlineStyle.single.rawValue,
@@ -201,8 +196,8 @@ struct NoteTextRenderer {
     private func callout(kind: String, title: String, body bodyText: String) -> NSAttributedString {
         let size = bodySize * Typography.callout
         let out = NSMutableAttributedString()
-        if let icon = symbolAttachment(NoteTextRenderer.calloutSymbol(kind), size: size,
-                                       tint: NoteTextRenderer.calloutTint(kind)) {
+        if let icon = symbolAttachment(CalloutAppearance.resolve(kind).symbol, size: size,
+                                       tint: CalloutAppearance.resolve(kind).tint) {
             let marked = NSMutableAttributedString(attributedString: icon)
             marked.addAttribute(.folioSource, value: "", range: marked.fullRange)   // pure decoration
             out.append(marked)
@@ -265,20 +260,30 @@ struct NoteTextRenderer {
     }
 
     private func image(alt: String, source: String) -> NSAttributedString {
-        guard let image = loadImage(source) else {
-            let placeholder = NSMutableAttributedString(
-                string: alt.isEmpty ? source : alt,
-                attributes: [.font: body, .foregroundColor: secondaryTextColor,
-                             .paragraphStyle: style()])
-            return placeholder
-        }
-        let out = NSMutableAttributedString(attachment: ScaledImageAttachment(image: image))
-        out.addAttributes([
-            .folioSource: "![\(alt)](\(source))",
-            .paragraphStyle: style(),
-        ], range: out.fullRange)
+        let wiki = alt.isEmpty && NoteImageReference(source, wiki: true).width != nil
+        let raw = wiki ? "![[\(source)]]" : "![\(alt)](\(source))"
+        let attachment = inlineImage(alt: alt, source: source, raw: raw, wiki: wiki)
+        attachment.addAttribute(.paragraphStyle, value: style(), range: attachment.fullRange)
+        return attachment
+    }
+
+    private func inlineImage(alt: String, source: String, raw: String, wiki: Bool,
+                             link: URL? = nil) -> NSMutableAttributedString {
+        let reference = NoteImageReference(source, wiki: wiki)
+        let attachment = ScaledImageAttachment(reference: reference, label: alt.isEmpty ? reference.path : alt,
+                                               font: body, color: secondaryTextColor)
+        let out = NSMutableAttributedString(attachment: attachment)
+        var attributes: [NSAttributedString.Key: Any] = [.folioSource: raw, .font: body]
+        if let link { attributes[.link] = link }
+        out.addAttributes(attributes, range: out.fullRange)
         return out
     }
+
+    // Foundation drops the image URL inside a Markdown link. Pass a temporary
+    // token through its inline parser so a linked image keeps both destinations.
+    private static let imageMarkup = try! NSRegularExpression(
+        pattern: #"(?<!\\)!\[\[([^\]\n]+)\]\]|(?<!\\)!\[([^\]\n]*)\]\((<[^>\n]+>|(?:[^\s()]+|\([^()\n]*\))+)(?:[ \t]+["'][^\n]*?["'])?\)"#)
+    private static let imageToken = try! NSRegularExpression(pattern: "\u{E000}([0-9]+)\u{E001}")
 
     // MARK: Hosted blocks
 
@@ -298,7 +303,8 @@ struct NoteTextRenderer {
     private func hosted<V: View>(_ view: V, measuring: AnyView? = nil, source: String) -> NSAttributedString {
         let attachment = HostedBlockAttachment(rootView: AnyView(view),
                                                measureView: measuring,
-                                               width: contentWidth)
+                                               width: contentWidth,
+                                               onOpenLink: onOpenLink)
         let out = NSMutableAttributedString(attachment: attachment)
         out.addAttributes([
             .folioSource: source,
@@ -326,8 +332,23 @@ struct NoteTextRenderer {
     }
 
     /// Map the shared cached parse onto the font and colors of this block.
+    /// Images are masked with private-use tokens before the parse, so the cached
+    /// parse stays text-only and each token becomes an image attachment here.
     private func inline(_ raw: String, font: NSFont, color: NSColor? = nil) -> NSMutableAttributedString {
-        let parsed = InlineMarkdown.parsed(raw)
+        let images = raw.contains("![")
+            ? Self.imageMarkup.matches(in: raw, range: NSRange(location: 0, length: (raw as NSString).length))
+            : []
+        let source: String
+        if images.isEmpty {
+            source = raw
+        } else {
+            let masked = NSMutableString(string: raw)
+            for (index, match) in images.enumerated().reversed() {
+                masked.replaceCharacters(in: match.range, with: "\u{E000}\(index)\u{E001}")
+            }
+            source = masked as String
+        }
+        let parsed = InlineMarkdown.parsed(source)
         let out = NSMutableAttributedString()
         for run in parsed.runs {
             let text = String(parsed[run.range].characters)
@@ -356,7 +377,38 @@ struct NoteTextRenderer {
                 attrs[.foregroundColor] = NSColor.controlAccentColor
                 attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
             }
-            out.append(NSAttributedString(string: text, attributes: attrs))
+            if let source = run.imageURL {
+                out.append(inlineImage(alt: text, source: source.absoluteString,
+                                       raw: "![\(text)](\(source.absoluteString))", wiki: false, link: run.link))
+                continue
+            }
+            guard !images.isEmpty else {
+                out.append(NSAttributedString(string: text, attributes: attrs))
+                continue
+            }
+            let runText = text as NSString
+            let original = raw as NSString
+            var start = 0
+            for token in Self.imageToken.matches(in: text, range: NSRange(location: 0, length: runText.length)) {
+                guard let index = Int(runText.substring(with: token.range(at: 1))),
+                      images.indices.contains(index) else { continue }
+                let match = images[index]
+                let image = original.substring(with: match.range)
+                let before = NSRange(location: start, length: token.range.location - start)
+                out.append(NSAttributedString(string: runText.substring(with: before), attributes: attrs))
+                if intent.contains(.code) {
+                    out.append(NSAttributedString(string: image, attributes: attrs))
+                } else if match.range(at: 1).location != NSNotFound {
+                    out.append(inlineImage(alt: "", source: original.substring(with: match.range(at: 1)),
+                                           raw: image, wiki: true, link: run.link))
+                } else {
+                    out.append(inlineImage(alt: original.substring(with: match.range(at: 2)),
+                                           source: original.substring(with: match.range(at: 3)),
+                                           raw: image, wiki: false, link: run.link))
+                }
+                start = NSMaxRange(token.range)
+            }
+            out.append(NSAttributedString(string: runText.substring(from: start), attributes: attrs))
         }
         return withSoftBreaks(out)
     }
@@ -375,31 +427,6 @@ struct NoteTextRenderer {
         return NSAttributedString(attachment: attachment)
     }
 
-    // MARK: Callout vocabulary (mirrors the SwiftUI reader)
-
-    static func calloutSymbol(_ kind: String) -> String {
-        switch kind {
-        case "warning", "caution", "attention": return "exclamationmark.triangle.fill"
-        case "danger", "error", "bug":          return "xmark.octagon.fill"
-        case "success", "check", "done":        return "checkmark.circle.fill"
-        case "question", "faq", "help":         return "questionmark.circle.fill"
-        case "tip", "hint", "important":        return "flame.fill"
-        case "quote", "cite":                   return "quote.opening"
-        default:                                return "info.circle.fill"
-        }
-    }
-
-    static func calloutTint(_ kind: String) -> NSColor {
-        switch kind {
-        case "warning", "caution", "attention": return .systemOrange
-        case "danger", "error", "bug":          return .systemRed
-        case "success", "check", "done":        return .systemGreen
-        case "question", "faq", "help":         return .systemPurple
-        case "tip", "hint", "important":        return .systemPink
-        case "quote", "cite":                   return .systemGray
-        default:                                return .systemBlue
-        }
-    }
 }
 
 // MARK: - Plumbing
@@ -408,24 +435,124 @@ extension NSAttributedString {
     var fullRange: NSRange { NSRange(location: 0, length: length) }
 }
 
+/// A native checkbox gives assistive technology a label, value and press action.
+final class TaskCheckboxAttachment: NSTextAttachment {
+    let label: String
+    let checked: Bool
+    let toggle: () -> Void
+    weak var liveProvider: NSTextAttachmentViewProvider?
+
+    init(label: String, checked: Bool, size: CGFloat, tint: NSColor, toggle: @escaping () -> Void) {
+        self.label = label.isEmpty ? "Task" : label
+        self.checked = checked
+        self.toggle = toggle
+        super.init(data: nil, ofType: nil)
+        allowsTextAttachmentView = true
+
+        let symbol = checked ? "checkmark.square.fill" : "square"
+        let state = checked ? "Checked" : "Unchecked"
+        let configuration = NSImage.SymbolConfiguration(pointSize: size, weight: .semibold)
+            .applying(.init(paletteColors: [checked ? .controlAccentColor : tint]))
+        image = NSImage(systemSymbolName: symbol, accessibilityDescription: "\(self.label), \(state)")?
+            .withSymbolConfiguration(configuration)
+        let width = max(16, size)
+        bounds = NSRect(x: 0, y: -size * 0.15, width: width, height: width)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func viewProvider(for parentView: NSView?, location: NSTextLocation,
+                               textContainer: NSTextContainer?) -> NSTextAttachmentViewProvider? {
+        let provider = TaskCheckboxViewProvider(textAttachment: self, parentView: parentView,
+                                                textLayoutManager: textContainer?.textLayoutManager,
+                                                location: location)
+        liveProvider = provider
+        return provider
+    }
+}
+
+private final class TaskCheckboxViewProvider: NSTextAttachmentViewProvider {
+    override func loadView() {
+        guard let checkbox = textAttachment as? TaskCheckboxAttachment else { return }
+        let button = ReaderTaskButton(checkboxWithTitle: "", target: self, action: #selector(toggle))
+        button.state = checkbox.checked ? .on : .off
+        button.controlSize = .small
+        button.refusesFirstResponder = true
+        button.setAccessibilityRole(.checkBox)
+        button.setAccessibilityLabel(checkbox.label)
+        button.setAccessibilityValue(NSNumber(value: checkbox.checked ? 1 : 0))
+        view = button
+    }
+
+    @objc private func toggle(_ sender: NSButton) {
+        guard let checkbox = textAttachment as? TaskCheckboxAttachment else { return }
+        // Keep the displayed state tied to the note, including on read-only tabs.
+        sender.state = checkbox.checked ? .on : .off
+        checkbox.toggle()
+    }
+}
+
+private final class ReaderTaskButton: NSButton {
+    override func accessibilityPerformPress() -> Bool {
+        guard isEnabled else { return false }
+        performClick(nil)
+        return true
+    }
+}
+
 /// An image that fits the column it lands in, measured at layout time rather than
 /// baked in at render time — so it follows a window resize or the full-width
 /// setting without re-rendering the note. Never upscales past its natural size.
 final class ScaledImageAttachment: NSTextAttachment {
-    init(image: NSImage) {
+    let reference: NoteImageReference
+    let label: String
+    private let placeholder: NSImage
+
+    init(reference: NoteImageReference, label: String, font: NSFont, color: NSColor) {
+        self.reference = reference
+        self.label = label
+        let text = NSAttributedString(string: label, attributes: [.font: font, .foregroundColor: color])
+        let size = text.size()
+        placeholder = NSImage(size: NSSize(width: min(350, max(1, ceil(size.width))),
+                                           height: max(1, ceil(size.height))), flipped: false) { rect in
+            text.draw(in: rect)
+            return true
+        }
         super.init(data: nil, ofType: nil)
-        self.image = image
+        placeholder.accessibilityDescription = label
+        image = placeholder
+    }
+
+    func display(_ decoded: CGImage?) {
+        if let decoded {
+            let rendered = NSImage(cgImage: decoded, size: .zero)
+            rendered.accessibilityDescription = label
+            image = rendered
+        } else {
+            image = placeholder
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func attachmentBounds(for attributes: [NSAttributedString.Key: Any], location: NSTextLocation,
+                                   textContainer: NSTextContainer?, proposedLineFragment: CGRect,
+                                   position: CGPoint) -> CGRect {
+        scaledBounds(container: textContainer, line: proposedLineFragment)
+    }
 
     override func attachmentBounds(for textContainer: NSTextContainer?,
                                    proposedLineFragment lineFrag: CGRect,
                                    glyphPosition position: CGPoint,
                                    characterIndex charIndex: Int) -> CGRect {
+        scaledBounds(container: textContainer, line: lineFrag)
+    }
+
+    private func scaledBounds(container: NSTextContainer?, line: CGRect) -> CGRect {
         guard let size = image?.size, size.width > 0 else { return .zero }
-        let available = max(min(lineFrag.width, textContainer?.size.width ?? lineFrag.width), 1)
-        let scale = min(1, available / size.width)
+        let available = max(min(line.width, container?.size.width ?? line.width), 1)
+        let requested = image === placeholder ? size.width : reference.width ?? size.width
+        let scale = min(available, requested) / size.width
         return CGRect(x: 0, y: 0,
                       width: (size.width * scale).rounded(),
                       height: (size.height * scale).rounded())

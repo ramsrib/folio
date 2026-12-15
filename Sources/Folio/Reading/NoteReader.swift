@@ -16,6 +16,7 @@ struct NoteReader: View {
 
     @State private var blocks: [Block] = []
     @State private var renderKey = ""
+    @State private var renderedNote: URL?
 
     /// Parsed-block memo across tab switches, keyed by content identity.
     @MainActor private static var parseCache: [String: [Block]] = [:]
@@ -24,7 +25,7 @@ struct NoteReader: View {
     /// parse; flips to the content's identity when reading returns.
     private var parseTaskID: String {
         guard ui.mode == .read else { return "" }
-        return contentKey
+        return "\(vault.selection?.path ?? "")|\(contentKey)"
     }
 
     private var contentKey: String {
@@ -47,13 +48,19 @@ struct NoteReader: View {
             noteID: vault.selection,
             isActive: ui.mode == .read,
             find: find,
+            paletteShown: ui.anyPaletteShown,
             scrollRequest: ui.mode == .read ? vault.scrollRequest : nil,
-            loadImage: { source in
-                NoteImageLoader.load(source, noteURL: vault.selection, vaultURL: vault.vaultURL)
+            headingsReady: ui.mode == .read && renderedNote == vault.selection && renderKey == contentKey,
+            vaultURL: vault.vaultURL,
+            loadRemoteImages: settings.loadRemoteImages,
+            onToggleTask: { [note = renderedNote, key = renderKey] index in
+                guard ui.mode == .read, !ui.anyPaletteShown, vault.selection == note, contentKey == key else { return }
+                vault.toggleTask(atContentIndex: index)
             },
-            onToggleTask: { vault.toggleTask(atContentIndex: $0) },
-            onOpenLink: openLink,
-            onConsumedScrollRequest: { vault.scrollRequest = nil }
+            onOpenLink: { DocumentLinkRouter.open($0, in: vault) },
+            onConsumedScrollRequest: { [note = vault.selection, request = vault.scrollRequest] in
+                if vault.selection == note, vault.scrollRequest == request { vault.scrollRequest = nil }
+            }
         )
         .task(id: parseTaskID) {
             guard ui.mode == .read else { return }
@@ -69,31 +76,12 @@ struct NoteReader: View {
                 blocks = parsed
             }
             renderKey = key
+            renderedNote = vault.selection
             let us = (ContinuousClock.now - t0).components.attoseconds / 1_000_000_000_000
             Logger(subsystem: "com.sriramb.folio", category: "perf")
                 .debug("reading parse: \(us)µs (\(blocks.count) blocks)")
         }
     }
 
-    /// Wikilinks, external URLs, and relative note links. ⌘-click opens in a new
-    /// tab, matching the editor and the sidebar.
-    private func openLink(_ url: URL) -> Bool {
-        if url.scheme == "folio", url.host == "wikilink" {
-            let target = URLComponents(url: url, resolvingAgainstBaseURL: false)?
-                .queryItems?.first(where: { $0.name == "target" })?.value ?? ""
-            let newTab = NSApp.currentEvent?.modifierFlags.contains(.command) ?? false
-            vault.openWikilink(target, inNewTab: newTab)
-            return true
-        }
-        if url.scheme == "http" || url.scheme == "https" {
-            NSWorkspace.shared.open(url)
-            return true
-        }
-        if url.scheme == nil || url.isFileURL {
-            vault.openLocalLink(url.isFileURL ? url.path : url.absoluteString)
-            return true
-        }
-        return false
-    }
 }
 #endif

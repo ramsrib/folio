@@ -10,6 +10,7 @@ import SwiftUI
 /// block's Markdown source when copying.
 final class HostedBlockAttachment: NSTextAttachment {
     let rootView: AnyView
+    let openURL: OpenURLAction
     /// The same block, laid out purely to be measured. Usually `rootView`; a
     /// table hands over its bare grid, because the scrolling island it displays
     /// through would report the *clipped* height, not the real one.
@@ -104,8 +105,10 @@ final class HostedBlockAttachment: NSTextAttachment {
         )
     }
 
-    init(rootView: AnyView, measureView: AnyView? = nil, width: CGFloat) {
-        self.rootView = rootView
+    @MainActor init(rootView: AnyView, measureView: AnyView? = nil, width: CGFloat,
+                    onOpenLink: @escaping (URL) -> Bool) {
+        openURL = OpenURLAction { url in onOpenLink(url) ? .handled : .systemAction }
+        self.rootView = AnyView(rootView.environment(\.openURL, openURL))
         self.measureView = measureView ?? rootView
         self.width = width
         super.init(data: nil, ofType: nil)
@@ -355,7 +358,8 @@ struct ScrollIsland<Content: View>: NSViewRepresentable {
         scroll.autohidesScrollers = true
         scroll.scrollerStyle = .overlay
         scroll.verticalScrollElasticity = .none
-        let host = NSHostingView(rootView: content)
+        let root = AnyView(content.environment(\.openURL, context.environment.openURL))
+        let host = NSHostingView(rootView: root)
         host.frame.size = host.fittingSize
         scroll.documentView = host
         // Born at its real size: a zero-sized island is measured as an empty block.
@@ -364,8 +368,9 @@ struct ScrollIsland<Content: View>: NSViewRepresentable {
     }
 
     func updateNSView(_ scroll: AxisLockedScrollView, context: Context) {
-        guard let host = scroll.documentView as? NSHostingView<Content> else { return }
-        host.rootView = content
+        guard let host = scroll.documentView as? NSHostingView<AnyView> else { return }
+        // This second hosting root does not inherit the attachment's environment.
+        host.rootView = AnyView(content.environment(\.openURL, context.environment.openURL))
         // The document view keeps its natural size; the clip view is what shrinks.
         host.frame.size = host.fittingSize
     }
@@ -376,7 +381,7 @@ struct ScrollIsland<Content: View>: NSViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize,
                       nsView: AxisLockedScrollView,
                       context: Context) -> CGSize? {
-        guard let host = nsView.documentView as? NSHostingView<Content> else { return nil }
+        guard let host = nsView.documentView as? NSHostingView<AnyView> else { return nil }
         let ideal = host.fittingSize
         let offered = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? ideal.width
         return CGSize(width: min(offered, ideal.width), height: ideal.height)

@@ -9,6 +9,7 @@ enum FolioDefaults: String, CaseIterable {
     case fontSmoothing = "font_smoothing"
     case fullWidth = "full_width"
     case lineBreaks = "line_breaks"
+    case loadRemoteImages = "load_remote_images"
     case openVaults = "open_vaults"
     case preserveLineBreaks = "preserve_line_breaks"
     case readableWidth = "readable_width"

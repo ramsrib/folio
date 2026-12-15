@@ -8,6 +8,10 @@ struct AppCommand: Identifiable {
     let run: () -> Void
 }
 
+extension Notification.Name {
+    static let folioFindInPage = Notification.Name("folioFindInPage")
+}
+
 /// ⌘P — fuzzy command palette, styled as a floating rounded palette. The registry
 /// below is the single source of truth for runnable commands; it must stay in sync
 /// with the menus in `FolioApp.swift` (every menu action should have a command here,
@@ -30,8 +34,17 @@ struct CommandPaletteView: View {
     }
 
     private var commands: [AppCommand] {
+        Self.commands(vault: vault, ui: ui, settings: settings, coordinator: coordinator)
+    }
+
+    static func commands(vault: VaultStore, ui: UIState, settings: AppSettings,
+                         coordinator: WindowCoordinator?) -> [AppCommand] {
         var c: [AppCommand] = [
             AppCommand(title: "New Note", subtitle: "⌘N") { vault.newNote() },
+            AppCommand(title: "New Window", subtitle: "⌥⌘N") { coordinator?.openEmptyWindow() },
+            AppCommand(title: "Open Folder as Vault…", subtitle: "⌥⌘O") {
+                if let coordinator, let url = VaultPicker.choose() { coordinator.open(VaultRef(url)) }
+            },
             AppCommand(title: "Switch Vault…", subtitle: "⇧⌘O") { ui.showVaultSwitcher = true },
         ]
         for url in vault.recentVaults where url != vault.vaultURL {
@@ -40,6 +53,11 @@ struct CommandPaletteView: View {
         c.append(AppCommand(title: "Reload Vault", subtitle: "⇧⌘R") { vault.refresh() })
         if let sel = vault.selection {
             c.append(AppCommand(title: "Close Tab", subtitle: "⌘W") { vault.closeTab(sel) })
+            if !vault.isSelectionMissing || !vault.content.isEmpty {
+                c.append(AppCommand(title: "Find in Page", subtitle: "⌘F") {
+                    NotificationCenter.default.post(name: .folioFindInPage, object: ui)
+                })
+            }
         }
         c.append(AppCommand(title: "Reopen Closed Tab", subtitle: "⇧⌘T") { vault.reopenClosedTab() })
         c.append(AppCommand(title: "Next Tab", subtitle: "⌃⇥") { vault.cycleTab(1) })

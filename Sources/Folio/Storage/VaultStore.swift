@@ -959,11 +959,18 @@ final class VaultStore: ObservableObject {
 
     /// Open a wikilink target — navigate if it resolves, else create the note.
     /// `inNewTab` carries a ⌘-click through from the click site.
-    func openWikilink(_ target: String, inNewTab: Bool = false) {
-        if let dest = resolve(target) { _ = selectResolved(dest, inNewTab: inNewTab); return }
-        guard let root = vaultURL else { return }
+    func openWikilink(_ target: String, heading: String? = nil, inNewTab: Bool = false) {
         let base = normalizeTarget(target)
-        guard !base.isEmpty else { return }
+        if base.isEmpty {
+            if heading != nil { requestHeading(heading) }
+            return
+        }
+        scrollRequest = nil
+        if let dest = resolve(target) {
+            if selectResolved(dest, inNewTab: inNewTab) { requestHeading(heading) }
+            return
+        }
+        guard let root = vaultURL else { return }
         let dir = selection?.deletingLastPathComponent() ?? root
         let name = (base as NSString).lastPathComponent
         let fileName = Self.markdownExtension(of: name) == nil
@@ -975,6 +982,7 @@ final class VaultStore: ObservableObject {
         refresh()
         openInEditMode = true        // followed an unresolved link → new note to write
         select(url, inNewTab: true)  // creation is explicit → don't evict the current read
+        if selection == url { requestHeading(heading) }
     }
 
     // MARK: - External open (Finder / CLI / folio:// deep links)
@@ -1093,20 +1101,37 @@ final class VaultStore: ObservableObject {
     /// current tab like wikilinks; anything else that exists (image, PDF, folder)
     /// opens in its default app; misses beep.
     func openLocalLink(_ raw: String) {
-        let decoded = raw.removingPercentEncoding ?? raw
-        guard !decoded.isEmpty else { beep(); return }
+        let link = DocumentLinkRouter.splitFragment(raw)
+        let decoded = link.path
+        if decoded.isEmpty {
+            // `#heading` alone: a jump within this note.
+            if link.heading == nil { beep() } else { requestHeading(link.heading) }
+            return
+        }
         guard let (candidate, isDirectory) = Self.localDestination(decoded, from: selection, root: vaultURL)
         else { beep(); return }
         if isDirectory {
-            // In-vault folders reveal in the sidebar without leaving Folio.
+            // A folder link must never bounce the reader out to Finder: inside
+            // the vault it reveals the folder in the explorer; outside (or a
+            // folder with no notes, absent from the tree) it's ignored.
             if isInsideVault(candidate), treeContains(candidate) {
                 sidebarRevealRequest = candidate
             }
             return
         }
         if Self.mdExtensions.contains(candidate.pathExtension.lowercased()) {
-            if selectResolved(candidate, inNewTab: false) { return }
-            openExternalFile(candidate); return
+            // Inside the vault → in-place navigation; outside → the external
+            // path (new tab, possibly a vault switch) so it's still reachable.
+            scrollRequest = nil
+            if selectResolved(candidate, inNewTab: false) {
+                requestHeading(link.heading)
+            } else {
+                openExternalFile(candidate)
+                if selection?.resolvingSymlinksInPath() == candidate.resolvingSymlinksInPath() {
+                    requestHeading(link.heading)
+                }
+            }
+            return
         }
         #if os(macOS)
         NSWorkspace.shared.open(candidate)   // non-note file (image, PDF) → default app
@@ -1128,6 +1153,12 @@ final class VaultStore: ObservableObject {
             }
         }
         return nil
+    }
+
+    private func requestHeading(_ heading: String?) {
+        guard let heading, !heading.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              selection != nil else { return }
+        scrollRequest = DocumentLinkRouter.headingAnchor(heading, in: MarkdownParser.parse(content))
     }
 
     private func isInsideVault(_ url: URL) -> Bool {

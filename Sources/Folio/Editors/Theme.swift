@@ -54,7 +54,7 @@ struct Theme: Equatable {
     }
 
     func heading(_ level: Int) -> NSFont {
-        family.nsFont(size: Typography.headingSize(level, body: bodySize), weight: .bold)
+        Typography.headingFont(level, body: bodySize, family: family)
     }
 
     /// Base attributes for the whole document — the floor every syntax rule
@@ -124,6 +124,38 @@ extension ReadingFont {
             guard let descriptor = base.fontDescriptor.withDesign(.serif),
                   let font = NSFont(descriptor: descriptor, size: size) else { return base }
             return font
+        }
+    }
+}
+
+
+extension Typography {
+    static func headingFont(_ level: Int, body: CGFloat, family: ReadingFont) -> NSFont {
+        family.nsFont(size: headingSize(level, body: body), weight: level <= 2 ? .bold : .semibold)
+    }
+
+    static func headingLeading(_ level: Int, body: CGFloat) -> CGFloat {
+        headingSize(level, body: body) * headingLineSpacing
+    }
+
+    static func columnMetrics(in width: CGFloat, preferred: CGFloat) -> (width: CGFloat, inset: CGFloat) {
+        let margin = preferred.isFinite ? 32 : min(120, max(64, (width * 0.06).rounded()))
+        let column = min(preferred, max(width - margin * 2, 200))
+        // Whole points keep glyphs on the pixel grid as the pane animates.
+        return (column, max(margin, ((width - column) / 2).rounded()))
+    }
+}
+
+extension NSTextView {
+    /// Own the width before setting the inset. AppKit's width tracking would
+    /// re-wrap from a stale inset during a pane resize.
+    func applyReadableInset(width preferred: CGFloat) {
+        let column = Typography.columnMetrics(in: bounds.width, preferred: preferred)
+        if let container = textContainer, abs(container.size.width - column.width) > 0.5 {
+            container.size = NSSize(width: column.width, height: CGFloat.greatestFiniteMagnitude)
+        }
+        if abs(textContainerInset.width - column.inset) > 0.5 {
+            textContainerInset = NSSize(width: column.inset, height: textContainerInset.height)
         }
     }
 }
