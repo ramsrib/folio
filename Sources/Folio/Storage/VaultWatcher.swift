@@ -14,12 +14,12 @@ import CoreServices
 extension VaultEvent {
     /// The event names a plain file (as opposed to a directory or symlink).
     var isFile: Bool { flags & UInt32(kFSEventStreamEventFlagItemIsFile) != 0 }
-    /// The vault's *structure* may have changed in ways a per-file patch can't
-    /// capture: directory events, coalescing overflow (MustScanSubDirs), the
-    /// root moving, or volume (un)mounts.
-    var isStructural: Bool {
-        flags & UInt32(kFSEventStreamEventFlagItemIsDir
-            | kFSEventStreamEventFlagMustScanSubDirs
+    var isDirectory: Bool { flags & UInt32(kFSEventStreamEventFlagItemIsDir) != 0 }
+
+    /// These events can affect the whole vault, even if FSEvents reports them
+    /// with the path of an ignored directory.
+    var requiresRescan: Bool {
+        flags & UInt32(kFSEventStreamEventFlagMustScanSubDirs
             | kFSEventStreamEventFlagRootChanged
             | kFSEventStreamEventFlagMount
             | kFSEventStreamEventFlagUnmount) != 0
@@ -87,7 +87,8 @@ final class VaultWatcher {
 extension VaultEvent {
     // iOS has no FSEvents; the stub watcher never fires, so these are inert.
     var isFile: Bool { false }
-    var isStructural: Bool { true }
+    var isDirectory: Bool { false }
+    var requiresRescan: Bool { true }
 }
 
 /// iOS has no FSEvents; live external-change watching is a no-op for now. The

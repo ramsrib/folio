@@ -61,10 +61,14 @@ final class VaultStore: ObservableObject {
     /// Dependency/build directories never worth scanning (so pointing a vault at a
     /// code project doesn't crawl node_modules and index package READMEs). Hidden
     /// dirs (.git, .build, .next, .venv, …) are already skipped via skipsHiddenFiles.
-    private let ignoredDirs: Set<String> = [
+    private static let ignoredDirs: Set<String> = [
         "node_modules", "vendor", "Pods", "bower_components", "__pycache__",
         "venv", "build", "dist", "out", "target", "DerivedData", "coverage",
     ]
+    private static func skipsEntry(_ name: String, isDirectory: Bool) -> Bool {
+        name.hasPrefix(".") || (isDirectory && ignoredDirs.contains(name))
+    }
+
     private var loadedURL: URL?
     private var diskContent = ""   // last content known to be on disk (dirty check)
     /// The last text read for each note, so one that disappears from disk stays
@@ -369,8 +373,10 @@ final class VaultStore: ObservableObject {
 
     private func startWatching() {
         watcher = nil
+        refreshDebounce?.cancel()
+        pendingEvents.removeAll()
         guard let root = vaultURL else { return }
-        watcher = VaultWatcher(path: root.path) { [weak self] in self?.enqueueWatcherEvents($0) }
+        watcher = VaultWatcher(path: VaultRef(root).path) { [weak self] in self?.enqueueWatcherEvents($0) }
     }
 
     /// Watcher events arrive in bursts (git pull, an agent writing a batch of
@@ -386,14 +392,14 @@ final class VaultStore: ObservableObject {
         refreshDebounce?.cancel()
         refreshDebounce = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(400))
-            if Task.isCancelled { return }
-            self?.drainWatcherEvents()
+            guard let self, !Task.isCancelled else { return }
+            let events = self.pendingEvents
+            self.pendingEvents.removeAll()
+            self.drainWatcherEvents(events)
         }
     }
 
-    private func drainWatcherEvents() {
-        let events = pendingEvents
-        pendingEvents = []
+    func drainWatcherEvents(_ events: [VaultEvent]) {
         guard !events.isEmpty else { return }
 
         switch classify(events) {
@@ -423,17 +429,30 @@ final class VaultStore: ObservableObject {
     /// (creates, deletes, and the rename half we can't pair) — falls back to a
     /// full rescan. Content-only changes to known notes are patched in place.
     private func classify(_ events: [VaultEvent]) -> WatcherAction {
+        guard let root = vaultURL else { return .nothing }
+        let resolvedRoot = VaultRef(root)
+        let prefixLength = resolvedRoot.path.hasSuffix("/") ? resolvedRoot.path.count : resolvedRoot.path.count + 1
         var changed: Set<URL> = []
-        let known = Set(files.map(\.id.path))
-        for e in events {
-            if e.isStructural { return .fullRescan("structural change") }
-            guard e.isFile else { return .fullRescan("non-file event") }
-            let url = URL(fileURLWithPath: e.path)
-            // Non-note files (attachments, .tmp) don't participate in the tree
-            // or the index — ignore them entirely.
-            guard Self.mdExtensions.contains(url.pathExtension.lowercased()) else { continue }
-            let exists = FileManager.default.fileExists(atPath: e.path)
-            if !known.contains(url.path) { return .fullRescan(exists ? "new note" : "unknown note event") }
+        let known = Dictionary(files.map { ($0.relativePath, $0.id) }, uniquingKeysWith: { a, _ in a })
+        for event in events {
+            if event.requiresRescan { return .fullRescan("watcher overflow or root change") }
+            let path = URL(fileURLWithPath: event.path).standardizedFileURL.path
+            if path == resolvedRoot.path { return .fullRescan("vault root change") }
+            guard resolvedRoot.contains(path) else { continue }
+            let relative = String(path.dropFirst(prefixLength))
+            let components = relative.split(separator: "/")
+            if components.dropLast().contains(where: { Self.skipsEntry(String($0), isDirectory: true) })
+                || components.last.map({ Self.skipsEntry(String($0), isDirectory: event.isDirectory) }) == true {
+                continue
+            }
+            if event.isDirectory { return .fullRescan("directory change") }
+            guard event.isFile else { return .fullRescan("non-file event") }
+            // Non-note files are absent from both the tree and the index.
+            guard Self.mdExtensions.contains((relative as NSString).pathExtension.lowercased()) else { continue }
+            let exists = FileManager.default.fileExists(atPath: path)
+            guard let url = known[relative] else {
+                return .fullRescan(exists ? "new note" : "unknown note event")
+            }
             if !exists { return .fullRescan("note removed or renamed away") }
             changed.insert(url)
         }
@@ -614,8 +633,8 @@ final class VaultStore: ObservableObject {
         for entry in entries {
             let isDir = (try? entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
             let url = dir.appendingPathComponent(entry.lastPathComponent, isDirectory: isDir)
+            if Self.skipsEntry(url.lastPathComponent, isDirectory: isDir) { continue }
             if isDir {
-                if ignoredDirs.contains(url.lastPathComponent) { continue }   // skip node_modules etc.
                 let children = buildTree(url, root: root, flat: &flat)
                 if !children.isEmpty {
                     nodes.append(VaultNode(id: url, name: url.lastPathComponent,
