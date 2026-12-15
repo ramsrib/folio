@@ -467,7 +467,8 @@ final class VaultStore: ObservableObject {
     /// note's *name* can't have changed (renames classify as structural), so
     /// `noteByName` and the tree are untouched.
     private func reindexNote(_ url: URL) {
-        let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey])
+        // The indexed URL can still carry resource values from the previous read.
+        let mtime = (try? URL(fileURLWithPath: url.path).resourceValues(forKeys: [.contentModificationDateKey])
             .contentModificationDate) ?? .distantPast
         if let cached = linkCache[url], cached.mtime == mtime {
             if url == loadedURL { maybeReloadOpenNote() }
@@ -481,9 +482,10 @@ final class VaultStore: ObservableObject {
             let kept = links.filter { $0.source != url }
             if kept.count != links.count { backlinkMap[target] = kept }
         }
-        for ref in info.refs where resolve(ref.inner) != nil {
-            backlinkMap[resolve(ref.inner)!, default: []].append(
-                Backlink(source: url, sourceName: name, context: ref.context))
+        for (occurrence, ref) in info.refs.enumerated() {
+            guard let dest = resolve(ref.inner) else { continue }
+            backlinkMap[dest, default: []].append(
+                Backlink(source: url, sourceName: name, context: ref.context, occurrence: occurrence))
         }
 
         var tags = tagsIndex
@@ -670,10 +672,10 @@ final class VaultStore: ObservableObject {
                 info = extractInfo(f.url)
                 linkCache[f.url] = (mtime, info.refs, info.tags)
             }
-            for ref in info.refs where resolve(ref.inner) != nil {
-                let dest = resolve(ref.inner)!
+            for (occurrence, ref) in info.refs.enumerated() {
+                guard let dest = resolve(ref.inner) else { continue }
                 backlinkMap[dest, default: []].append(
-                    Backlink(source: f.url, sourceName: f.name, context: ref.context))
+                    Backlink(source: f.url, sourceName: f.name, context: ref.context, occurrence: occurrence))
             }
             for tag in info.tags { tags[tag, default: []].append(f.url) }
         }
