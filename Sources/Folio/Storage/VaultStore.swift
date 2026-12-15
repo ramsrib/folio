@@ -87,6 +87,7 @@ final class VaultStore: ObservableObject {
     private var contentCacheOrder: [URL] = []   // read order, oldest first
     private let contentCacheSlack = 8           // entries kept beyond the open tabs
     private var saveTask: Task<Void, Never>?
+    private var outlineTask: Task<Void, Never>?
     #if canImport(UIKit) && !targetEnvironment(macCatalyst)
     private var scopedVaultURL: URL?
     #endif
@@ -1202,7 +1203,13 @@ final class VaultStore: ObservableObject {
 
     /// Called by the editor on every edit.
     func contentEdited() {
-        updateOutline()
+        guard loadedURL != nil else { return }
+        outlineTask?.cancel()
+        outlineTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            self?.updateOutline()
+        }
         scheduleSave()
     }
 
@@ -1229,6 +1236,8 @@ final class VaultStore: ObservableObject {
     }
 
     private func updateOutline() {
+        outlineTask?.cancel()
+        outlineTask = nil
         let items = Self.outlineItems(in: content)
         if outline != items { outline = items }
     }
@@ -1266,6 +1275,7 @@ final class VaultStore: ObservableObject {
     @discardableResult
     func flushSave() -> Bool {
         saveTask?.cancel(); saveTask = nil
+        if outlineTask != nil { updateOutline() }
         guard let url = loadedURL, hasUnsavedEdits else { return true }
         do {
             let (bytes, target) = try writeNote(content, to: url, replacing: diskBytes)

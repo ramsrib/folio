@@ -65,6 +65,34 @@ struct SaveSafetyTests {
         #expect(v.store.savedAt != nil)
     }
 
+    @Test("Typing coalesces outline work while a flush or note switch publishes the current outline")
+    func outlineFollowsDebounceAndSave() async throws {
+        let v = try TempVault()
+        defer { v.cleanup() }
+        let first = try v.write("# Original", to: "First.md")
+        let second = try v.write("# Second", to: "Second.md")
+        v.store.start()
+        v.store.select(first)
+
+        v.edit("# Intermediate")
+        v.edit("# Latest")
+        #expect(v.store.outline.map(\.title) == ["Original"])
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(v.store.outline.map(\.title) == ["Latest"])
+
+        v.edit("# Saved")
+        #expect(v.store.outline.map(\.title) == ["Latest"])
+        #expect(v.store.flushSave())
+        #expect(v.store.outline.map(\.title) == ["Saved"])
+
+        v.edit("# On departure")
+        v.store.select(second)
+        #expect(v.store.outline.map(\.title) == ["Second"])
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(v.store.outline.map(\.title) == ["Second"])
+        #expect(try String(contentsOf: first, encoding: .utf8) == "# On departure")
+    }
+
     @Test("Quitting attempts every window’s pending save even when one fails")
     func flushOpenWindows() throws {
         let locked = try TempVault()
