@@ -246,7 +246,9 @@ struct MissingNoteTests {
 
         try! "# a.md, replaced by something else".write(to: a, atomically: true, encoding: .utf8)
         store.refresh()
-        await eventually { store.content == "# a.md, replaced by something else" && !store.isSelectionMissing }
+        // A fixed wait, past the 500 ms save debounce: the claim is that the
+        // pending save never fires over the file that came back.
+        try await Task.sleep(for: .milliseconds(900))
 
         #expect(try! String(contentsOf: a, encoding: .utf8) == "# a.md, replaced by something else")
         #expect(store.content == "# a.md, replaced by something else")
@@ -288,7 +290,9 @@ struct MissingNoteTests {
 
         await store.rename(a, to: "c").value
         let c = a.deletingLastPathComponent().appendingPathComponent("c.md")
-        await eventually { (try? String(contentsOf: c, encoding: .utf8)) == "# a.md\nunsaved when the rename happened" }
+        // A fixed wait, past the 500 ms save debounce: the claim is that the
+        // pending save doesn't recreate a.md once the rename has moved it.
+        try await Task.sleep(for: .milliseconds(900))
 
         #expect(store.selection == c)
         #expect(!FileManager.default.fileExists(atPath: a.path))   // nothing resurrected

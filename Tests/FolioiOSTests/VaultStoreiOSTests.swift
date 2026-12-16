@@ -124,7 +124,12 @@ struct VaultStoreiOSTests {
         store.contentEdited()
         #expect(try v.read("Projects/Ideas.md") == "- one\n- two\n", "not yet: the save is debounced")
 
-        try await Task.sleep(for: .milliseconds(900))
+        // Wait for the debounced save rather than a fixed time: simulators on a
+        // busy machine run well behind a 500 ms timer.
+        let deadline = ContinuousClock.now + .seconds(10)
+        while (try? v.read("Projects/Ideas.md")) != "- one\n- two\n- three\n", ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
         #expect(try v.read("Projects/Ideas.md") == "- one\n- two\n- three\n")
         #expect(store.savedAt != nil)
     }
