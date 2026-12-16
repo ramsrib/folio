@@ -15,9 +15,14 @@ let package = Package(
             path: "Sources/Folio",
             swiftSettings: swiftSettings
         ),
+        // Ends a stuck or orphaned test process; see TestWatchdog.c.
+        .target(
+            name: "TestWatchdog",
+            path: "Tests/TestWatchdog"
+        ),
         .testTarget(
             name: "FolioTests",
-            dependencies: ["Folio"],
+            dependencies: ["Folio", "TestWatchdog"],
             path: "Tests/FolioTests",
             swiftSettings: swiftSettings
         )

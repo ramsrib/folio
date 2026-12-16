@@ -242,6 +242,12 @@ make clean
 
 Then **⌥⌘O** to open a folder of `.md` files.
 
+The macOS test process watches itself (`Tests/TestWatchdog`). It exits if the
+run goes past 10 minutes, which means a test is stuck in code that can't be
+cancelled, or if whatever started it is gone, so it never spins on unattended.
+Set `FOLIO_TEST_TIMEOUT` (seconds, `0` for no limit) to change the limit. The
+limit is skipped while a debugger is attached.
+
 Note that `make install` **force-quits any running Folio** and replaces `/Applications/Folio.app`.
 A locally packaged app falls back to **ad-hoc signing** when no Developer ID certificate is in the
 keychain. Proper releases (signed, notarized, published to GitHub Releases and the
