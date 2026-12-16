@@ -124,4 +124,20 @@ struct MarkdownRenderingTests {
     private func rendered(_ md: String) -> NSAttributedString {
         NoteTextRenderer(bodySize: 16, family: .system, contentWidth: 700).render(MarkdownParser.parse(md))
     }
+
+    @Test("An image whose URL never closes fails fast instead of hanging the reader")
+    func unclosedImageIsLinear() {
+        let url = "https://example.com/images/screenshots/2026/final-shot-" + String(repeating: "x", count: 200)
+        let lines = ["![shot](\(url)", "![x](\(url).png =250x)", "![x](\(url).png (Title))"]
+        let regex = NoteTextRenderer.imageMarkup
+        let start = ContinuousClock.now
+        for line in lines {
+            _ = regex.matches(in: line, range: NSRange(location: 0, length: (line as NSString).length))
+        }
+        #expect(ContinuousClock.now - start < .seconds(1))
+
+        let good = "![a](img/a.png) and ![b](https://x.io/b(1).png \"t\") [![c](c.svg)](https://x.io)"
+        let found = regex.matches(in: good, range: NSRange(location: 0, length: (good as NSString).length))
+        #expect(found.map { (good as NSString).substring(with: $0.range(at: 3)) } == ["img/a.png", "https://x.io/b(1).png", "c.svg"])
+    }
 }

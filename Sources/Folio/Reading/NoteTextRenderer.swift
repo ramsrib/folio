@@ -281,8 +281,13 @@ struct NoteTextRenderer {
 
     // Foundation drops the image URL inside a Markdown link. Pass a temporary
     // token through its inline parser so a linked image keeps both destinations.
-    private static let imageMarkup = try! NSRegularExpression(
-        pattern: #"(?<!\\)!\[\[([^\]\n]+)\]\]|(?<!\\)!\[([^\]\n]*)\]\((<[^>\n]+>|(?:[^\s()]+|\([^()\n]*\))+)(?:[ \t]+["'][^\n]*?["'])?\)"#)
+    //
+    // The destination matches one character (or one balanced paren group) per
+    // repetition. `(?:[^\s()]+|…)+` nests one `+` inside another, so a URL
+    // with no closing `)` made the engine try every way of splitting it:
+    // exponential in its length, a hang on the main thread for a 40-char URL.
+    nonisolated static let imageMarkup = try! NSRegularExpression(
+        pattern: #"(?<!\\)!\[\[([^\]\n]+)\]\]|(?<!\\)!\[([^\]\n]*)\]\((<[^>\n]+>|(?:[^\s()]|\([^()\n]*\))+)(?:[ \t]+["'][^\n]*?["'])?\)"#)
     private static let imageToken = try! NSRegularExpression(pattern: "\u{E000}([0-9]+)\u{E001}")
 
     // MARK: Hosted blocks
