@@ -127,7 +127,10 @@ final class ContentSearchModel: ObservableObject {
             // between files so a superseded full-vault scan stops promptly instead
             // of reading to the end (its results would be discarded anyway).
             if Task.isCancelled { break }
-            let mtime = (try? f.url.resourceValues(forKeys: [.contentModificationDateKey])
+            // A fresh URL: the tree's URLs cache resource values, so a note saved
+            // since the tree was built would keep its old mtime and stale text.
+            let mtime = (try? URL(fileURLWithPath: f.url.path)
+                .resourceValues(forKeys: [.contentModificationDateKey])
                 .contentModificationDate) ?? .distantPast
             let text: String
             if let c = cache[f.url], c.mtime == mtime {

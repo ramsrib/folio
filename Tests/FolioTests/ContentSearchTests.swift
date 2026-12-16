@@ -67,4 +67,24 @@ struct ContentSearchTests {
         #expect(model.results.map(\.file.name) == ["First", "Second"])
         #expect(model.results.flatMap(\.snippets).map(\.jumpTerm) == ["beta", "beta"])
     }
+
+    @MainActor
+    @Test("A note saved after the tree was built is searched as it is now", .timeLimit(.minutes(1)))
+    func savedNoteIsFresh() async throws {
+        let fixture = try VaultFixture(["Note.md": "alpha"])
+        defer { fixture.remove() }
+        let files = fixture.store.files
+        let model = ContentSearchModel()
+        await model.search("alpha", files: files)?.value
+        #expect(model.totalMatches == 1)
+
+        // A content-only save doesn't rebuild the tree, so the same file list
+        // (and its URLs, with their cached resource values) comes back.
+        let url = try fixture.note("Note.md")
+        try "gamma".write(to: url, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(60)],
+                                              ofItemAtPath: url.path)
+        await model.search("gamma", files: files)?.value
+        #expect(model.totalMatches == 1)
+    }
 }
