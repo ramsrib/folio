@@ -3,7 +3,7 @@ name: FolioiOS
 options:
   bundleIdPrefix: com.sriramb
   deploymentTarget:
-    iOS: "26.0"
+    iOS: "27.0"
   createIntermediateGroups: true
 
 settings:
@@ -19,7 +19,7 @@ targets:
   FolioiOS:
     type: application
     platform: iOS
-    deploymentTarget: "26.0"
+    deploymentTarget: "27.0"
     # Shared core (compiled into the iOS app directly — same files as the macOS
     # SwiftPM target) plus the iOS-only UI. macOS-only code (Editors/, Views/,
     # FolioApp.swift) is deliberately excluded.
@@ -49,7 +49,7 @@ targets:
   FolioiOSTests:
     type: bundle.unit-test
     platform: iOS
-    deploymentTarget: "26.0"
+    deploymentTarget: "27.0"
     sources:
       - path: Tests/FolioiOSTests
     dependencies:
@@ -65,7 +65,7 @@ targets:
   FolioiOSUITests:
     type: bundle.ui-testing
     platform: iOS
-    deploymentTarget: "26.0"
+    deploymentTarget: "27.0"
     sources:
       - path: Tests/FolioiOSUITests
     dependencies:

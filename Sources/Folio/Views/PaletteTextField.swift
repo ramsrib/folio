@@ -61,7 +61,7 @@ struct PaletteTextField: NSViewRepresentable {
         tv.isAutomaticLinkDetectionEnabled = false
         tv.isContinuousSpellCheckingEnabled = false
         tv.isGrammarCheckingEnabled = false
-        if #available(macOS 14.0, *) { tv.inlinePredictionType = .no }
+        tv.inlinePredictionType = .no
         tv.textContainerInset = .zero
         // Single-line: the container is effectively infinite in width and the
         // text view grows horizontally instead of wrapping.
