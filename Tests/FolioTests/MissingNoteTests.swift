@@ -246,7 +246,7 @@ struct MissingNoteTests {
 
         try! "# a.md, replaced by something else".write(to: a, atomically: true, encoding: .utf8)
         store.refresh()
-        try await Task.sleep(for: .milliseconds(900))
+        await eventually { store.content == "# a.md, replaced by something else" && !store.isSelectionMissing }
 
         #expect(try! String(contentsOf: a, encoding: .utf8) == "# a.md, replaced by something else")
         #expect(store.content == "# a.md, replaced by something else")
@@ -287,9 +287,9 @@ struct MissingNoteTests {
         store.contentEdited()                        // debounce running
 
         await store.rename(a, to: "c").value
-        try await Task.sleep(for: .milliseconds(900))
-
         let c = a.deletingLastPathComponent().appendingPathComponent("c.md")
+        await eventually { (try? String(contentsOf: c, encoding: .utf8)) == "# a.md\nunsaved when the rename happened" }
+
         #expect(store.selection == c)
         #expect(!FileManager.default.fileExists(atPath: a.path))   // nothing resurrected
         #expect(try! String(contentsOf: c, encoding: .utf8)

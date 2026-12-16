@@ -77,7 +77,7 @@ struct SaveSafetyTests {
         v.edit("# Intermediate")
         v.edit("# Latest")
         #expect(v.store.outline.map(\.title) == ["Original"])
-        try await Task.sleep(for: .milliseconds(600))
+        await eventually { v.store.outline.map(\.title) == ["Latest"] }
         #expect(v.store.outline.map(\.title) == ["Latest"])
 
         v.edit("# Saved")
@@ -281,7 +281,7 @@ struct SaveSafetyTests {
         #expect(v.store.content == "Folio draft")
 
         if flush { #expect(v.store.flushSave()) }
-        else { try await Task.sleep(for: .milliseconds(900)) }
+        else { try await eventually { try v.conflictCopies().count == 1 } }
 
         let copies = try v.conflictCopies()
         #expect(copies.count == 1)
