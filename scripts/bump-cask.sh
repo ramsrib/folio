@@ -4,6 +4,7 @@
 #
 #   scripts/bump-cask.sh v0.1.0     # set version + sha256, commit, push the tap
 #   scripts/bump-cask.sh --current  # print the version the cask points at
+#   scripts/bump-cask.sh --check    # resolve this checkout's minimum macOS, or fail
 #
 # The sha256 is of the dmg GitHub serves at the cask's own url, the file brew
 # downloads and verifies, not of a local copy. scripts/release.sh runs this as
@@ -27,6 +28,28 @@ if [[ "${1:-}" == --current ]]; then
   exit 0
 fi
 
+# Homebrew's symbol (27 → golden_gate) for the LSMinimumSystemVersion in the
+# package-app.sh text on stdin. A failure must say why: under `set -e` a bare
+# failing command substitution would exit without a word.
+macos_symbol() {
+  local min symbol
+  min="$(sed -nE 's#.*<key>LSMinimumSystemVersion</key><string>([0-9]+)(\.[0-9]+)*</string>.*#\1#p')" || true
+  [[ "$min" =~ ^[0-9]+$ ]] \
+    || { echo "error: no LSMinimumSystemVersion in scripts/package-app.sh" >&2; return 1; }
+  symbol="$(brew ruby -e 'puts MacOSVersion::SYMBOLS.key(ARGV.fetch(0))' "$min" 2>/dev/null | tail -1)" || true
+  [[ "$symbol" =~ ^[a-z_]+$ ]] \
+    || { echo "error: Homebrew has no symbol for macOS $min (brew update?)" >&2; return 1; }
+  echo "$symbol"
+}
+
+# release.sh runs this before tagging, so a cask that can't be bumped stops the
+# release while nothing is published yet.
+if [[ "${1:-}" == --check ]]; then
+  symbol="$(macos_symbol < "$REPO_ROOT/scripts/package-app.sh")"
+  echo "==> cask will require macOS $symbol"
+  exit 0
+fi
+
 VERSION="${1:?usage: bump-cask.sh vX.Y.Z | --current}"
 [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
   || { echo "error: version must look like v1.2.3 (got '$VERSION')" >&2; exit 1; }
@@ -36,14 +59,8 @@ V="${VERSION#v}"
   || { echo "error: $TAP has uncommitted changes" >&2; exit 1; }
 git -C "$TAP" pull --quiet --ff-only
 
-# The minimum macOS of the code at this tag, as Homebrew's symbol (27 → golden_gate).
-MIN_MACOS="$(git -C "$REPO_ROOT" show "$VERSION:scripts/package-app.sh" \
-  | sed -nE 's#.*<key>LSMinimumSystemVersion</key><string>([0-9]+)(\.[0-9]+)*</string>.*#\1#p')"
-[[ "$MIN_MACOS" =~ ^[0-9]+$ ]] \
-  || { echo "error: no LSMinimumSystemVersion in scripts/package-app.sh at $VERSION" >&2; exit 1; }
-MACOS_SYMBOL="$(brew ruby -e 'puts MacOSVersion::SYMBOLS.key(ARGV.fetch(0))' "$MIN_MACOS" 2>/dev/null | tail -1)"
-[[ "$MACOS_SYMBOL" =~ ^[a-z_]+$ ]] \
-  || { echo "error: Homebrew has no symbol for macOS $MIN_MACOS (brew update?)" >&2; exit 1; }
+# The minimum macOS of the code at this tag.
+MACOS_SYMBOL="$(git -C "$REPO_ROOT" show "$VERSION:scripts/package-app.sh" | macos_symbol)"
 current_macos() { sed -nE 's/^  depends_on macos: :(.*)$/\1/p' "$FILE"; }
 
 if [[ "$(current)" == "$V" && "$(current_macos)" == "$MACOS_SYMBOL" ]]; then

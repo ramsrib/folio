@@ -114,6 +114,10 @@ fi
 # minute it costs to find out here rather than after notarization. Only the
 # SwiftPM suite: `make ios-test` needs a working simulator, and a broken one
 # should not be able to block a macOS release. Run that by hand — RELEASE.md.
+# The cask bump is the last step, after the tag and release are public; check
+# now that it will be able to set the cask's minimum macOS.
+./scripts/bump-cask.sh --check
+
 if [[ -z "${SKIP_TESTS:-}" ]]; then
   echo "==> running the test suite"
   if ! swift test; then
