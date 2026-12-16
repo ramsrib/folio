@@ -33,7 +33,7 @@ install: app ## Build, package, and install to /Applications
 # --- iOS (simulator) -------------------------------------------------------
 # The iOS app isn't a SwiftPM target: xcodegen writes FolioiOS.xcodeproj from
 # project.yml. Override SIM to pick another simulator: make ios-test SIM="iPad Pro 13-inch (M4)"
-SIM ?= iPhone 17 Pro
+SIM ?= iPhone 18 Pro
 IOS_DEST := platform=iOS Simulator,name=$(SIM)
 IOS_BUILD := xcodebuild -project FolioiOS.xcodeproj -scheme FolioiOS -destination '$(IOS_DEST)' -derivedDataPath build-ios
 
