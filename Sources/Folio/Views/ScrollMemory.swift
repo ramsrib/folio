@@ -16,7 +16,7 @@ struct ScrollMemory: NSViewRepresentable {
     var noteID: URL?
     /// When true at restore time, something else owns the scroll position for
     /// this switch (a find jump, an outline/heading scroll) — skip the restore.
-    var positionOwnedElsewhere: () -> Bool
+    var positionOwnedElsewhere: @MainActor () -> Bool
 
     /// Session-scoped offsets. Static so the memory survives the view being
     /// remounted (mode toggles), keyed by note URL.
@@ -54,23 +54,20 @@ struct ScrollMemory: NSViewRepresentable {
     final class Coordinator {
         weak var scrollView: NSScrollView?
         var currentKey: URL?
-        var positionOwnedElsewhere: () -> Bool = { false }
+        var positionOwnedElsewhere: @MainActor () -> Bool = { false }
         /// Suppress recording while a switch is in flight: the content swap and
         /// the restore itself both move the clip view, and recording those would
         /// overwrite the note's real remembered offset.
         private var suppressSaves = false
-        private var observer: NSObjectProtocol?
+        private var observer: NotificationCenter.ObservationToken?
 
         func attach(to scroll: NSScrollView?) {
             guard let scroll, scrollView !== scroll else { return }
             detach()
             scrollView = scroll
             scroll.contentView.postsBoundsChangedNotifications = true
-            observer = NotificationCenter.default.addObserver(
-                forName: NSView.boundsDidChangeNotification,
-                object: scroll.contentView, queue: .main
-            ) { [weak self] _ in
-                MainActor.assumeIsolated { self?.recordOffset() }
+            observer = NotificationCenter.default.addObserver(of: scroll.contentView, for: .boundsDidChange) {
+                [weak self] _ in self?.recordOffset()
             }
         }
 

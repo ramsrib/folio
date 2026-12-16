@@ -8,6 +8,7 @@ import SwiftUI
 /// tables. Because the attachment is a single character in the same string, a
 /// selection can run straight through it, and `NoteTextView` substitutes the
 /// block's Markdown source when copying.
+@MainActor
 final class HostedBlockAttachment: NSTextAttachment {
     let rootView: AnyView
     let openURL: OpenURLAction
@@ -78,12 +79,14 @@ final class HostedBlockAttachment: NSTextAttachment {
         return CGRect(x: 0, y: 0, width: w, height: ceil(height(at: w)))
     }
 
-    override func attachmentBounds(for attributes: [NSAttributedString.Key: Any],
+    nonisolated override func attachmentBounds(for attributes: [NSAttributedString.Key: Any],
                                    location: NSTextLocation,
                                    textContainer: NSTextContainer?,
                                    proposedLineFragment: CGRect,
                                    position: CGPoint) -> CGRect {
-        measuredBounds(proposedWidth: proposedLineFragment.width)
+        // The reader's main-actor layout manager (layoutQueue == nil) uses this alias only inside the synchronous actor check.
+        nonisolated(unsafe) let attachment = self
+        return MainActor.assumeIsolated { attachment.measuredBounds(proposedWidth: proposedLineFragment.width) }
     }
 
     /// The block, hard-pinned to a width so SwiftUI reports the wrapped height,
@@ -94,7 +97,7 @@ final class HostedBlockAttachment: NSTextAttachment {
     /// hosted view's bounds, but TextKit sets those bounds *from*
     /// `attachmentBounds`, so the view never resizes itself and nothing ever
     /// re-measures — the card just gets clipped to its collapsed height.
-    func sized(to width: CGFloat, onHeightChange: @escaping (CGFloat) -> Void) -> AnyView {
+    func sized(to width: CGFloat, onHeightChange: @escaping @MainActor (CGFloat) -> Void) -> AnyView {
         AnyView(
             rootView
                 .frame(width: width)
@@ -105,8 +108,8 @@ final class HostedBlockAttachment: NSTextAttachment {
         )
     }
 
-    @MainActor init(rootView: AnyView, measureView: AnyView? = nil, width: CGFloat,
-                    onOpenLink: @escaping (URL) -> Bool) {
+    init(rootView: AnyView, measureView: AnyView? = nil, width: CGFloat,
+                    onOpenLink: @escaping @MainActor (URL) -> Bool) {
         openURL = OpenURLAction { url in onOpenLink(url) ? .handled : .systemAction }
         self.rootView = AnyView(rootView.environment(\.openURL, openURL))
         self.measureView = measureView ?? rootView
@@ -125,7 +128,7 @@ final class HostedBlockAttachment: NSTextAttachment {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    override func viewProvider(for parentView: NSView?,
+    nonisolated override func viewProvider(for parentView: NSView?,
                                location: NSTextLocation,
                                textContainer: NSTextContainer?) -> NSTextAttachmentViewProvider? {
         let provider = HostedBlockViewProvider(textAttachment: self,
@@ -142,18 +145,23 @@ final class HostedBlockAttachment: NSTextAttachment {
 
 }
 
+@MainActor
 final class HostedBlockViewProvider: NSTextAttachmentViewProvider {
     private var hostedWidth: CGFloat = -1
 
-    override func loadView() {
-        guard let attachment = textAttachment as? HostedBlockAttachment else { return }
-        attachment.liveProvider = self
-        // A fresh view starts in its own state — the properties card comes back
-        // collapsed — so whatever the last one reported no longer describes it.
-        // Measure again, and let this view report once it has settled.
-        attachment.forgetLiveHeight()
-        if hostedWidth < 0 { hostedWidth = attachment.measurementWidth }
-        view = hostingView(for: attachment, at: hostedWidth)
+    nonisolated override func loadView() {
+        // The reader's main-actor NSTextView installs the provider; the alias is used only inside the synchronous actor check.
+        nonisolated(unsafe) let provider = self
+        MainActor.assumeIsolated {
+            guard let attachment = provider.textAttachment as? HostedBlockAttachment else { return }
+            attachment.liveProvider = provider
+            // A fresh view starts in its own state — the properties card comes back
+            // collapsed — so whatever the last one reported no longer describes it.
+            // Measure again, and let this view report once it has settled.
+            attachment.forgetLiveHeight()
+            if provider.hostedWidth < 0 { provider.hostedWidth = attachment.measurementWidth }
+            provider.view = provider.hostingView(for: attachment, at: provider.hostedWidth)
+        }
     }
 
     /// Lay the displayed view out at the width TextKit is actually giving the
@@ -192,18 +200,22 @@ final class HostedBlockViewProvider: NSTextAttachmentViewProvider {
         invalidateOwnLayout()
     }
 
-    override func attachmentBounds(for attributes: [NSAttributedString.Key: Any],
+    nonisolated override func attachmentBounds(for attributes: [NSAttributedString.Key: Any],
                                    location: NSTextLocation,
                                    textContainer: NSTextContainer?,
                                    proposedLineFragment: CGRect,
                                    position: CGPoint) -> CGRect {
-        guard let attachment = textAttachment as? HostedBlockAttachment else { return .zero }
-        let rect = attachment.measuredBounds(proposedWidth: proposedLineFragment.width)
-        // Bounds can be asked before TextKit loads the view. Remember the real
-        // width so `loadView` hosts at it, not at the fallback — hosting wide
-        // and correcting a beat later reads as a reflow flicker.
-        if view == nil { hostedWidth = rect.width }
-        return rect
+        // The reader's main-actor layout manager (layoutQueue == nil) uses this alias only inside the synchronous actor check.
+        nonisolated(unsafe) let provider = self
+        return MainActor.assumeIsolated {
+            guard let attachment = provider.textAttachment as? HostedBlockAttachment else { return .zero }
+            let rect = attachment.measuredBounds(proposedWidth: proposedLineFragment.width)
+            // Bounds can be asked before TextKit loads the view. Remember the real
+            // width so `loadView` hosts at it, not at the fallback — hosting wide
+            // and correcting a beat later reads as a reflow flicker.
+            if provider.view == nil { provider.hostedWidth = rect.width }
+            return rect
+        }
     }
 
     /// Re-lay just this attachment's character.

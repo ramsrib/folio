@@ -16,10 +16,11 @@ struct WindowConfigurator: NSViewRepresentable {
     /// skip the window mutations entirely when nothing changed. Unconditionally
     /// re-setting styleMask/backgroundColor invalidated window-wide layout on
     /// every interaction, which read as app-wide lag.
+    @MainActor
     final class Coordinator {
         var applied: (background: NSColor?, translucent: Bool)?
         var didConfigureChrome = false
-        var observers: [NSObjectProtocol] = []
+        var observers: [NotificationCenter.ObservationToken] = []
 
         deinit { observers.forEach(NotificationCenter.default.removeObserver) }
     }
@@ -30,7 +31,7 @@ struct WindowConfigurator: NSViewRepresentable {
     /// the window launched with stock chrome (lights high) until some later
     /// SwiftUI update happened to configure it.
     final class HostView: NSView {
-        var onWindow: ((NSWindow) -> Void)?
+        var onWindow: (@MainActor (NSWindow) -> Void)?
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             if let window { onWindow?(window) }   // also fires with nil on teardown
@@ -69,29 +70,26 @@ struct WindowConfigurator: NSViewRepresentable {
             // AppKit puts the buttons back at their stock 28pt-bar spot whenever it
             // lays out the title bar again — on resize, key/main changes, leaving
             // full screen — so centering once is not enough; it has to follow each.
-            let names: [Notification.Name] = [
-                NSWindow.didResizeNotification, NSWindow.didExitFullScreenNotification,
-                NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
-                NSWindow.didBecomeMainNotification, NSWindow.didResignMainNotification,
-            ]
-            coordinator.observers = names.map { name in
-                NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak window] _ in
-                    guard let window else { return }
-                    Self.centerTrafficLights(window, barHeight: Self.barHeight)
-                }
+            let center = NotificationCenter.default
+            let recenter: @MainActor () -> Void = { [weak window] in
+                guard let window else { return }
+                Self.centerTrafficLights(window, barHeight: Self.barHeight)
             }
+            coordinator.observers = [
+                center.addObserver(of: window, for: .didResize) { _ in recenter() },
+                center.addObserver(of: window, for: .didExitFullScreen) { _ in recenter() },
+                center.addObserver(of: window, for: .didBecomeKey) { _ in recenter() },
+                center.addObserver(of: window, for: .didResignKey) { _ in recenter() },
+                center.addObserver(of: window, for: .didBecomeMain) { _ in recenter() },
+                center.addObserver(of: window, for: .didResignMain) { _ in recenter() },
+            ]
             // Closing a background native tab hides the tab bar and restores the
             // stock title bar without any of the above firing on the survivor, so
             // any window closing re-centres too — a turn later, once AppKit has
             // finished taking the tab bar down.
-            coordinator.observers.append(NotificationCenter.default.addObserver(
-                forName: NSWindow.willCloseNotification, object: nil, queue: .main
-            ) { [weak window] note in
-                guard let window, note.object as? NSWindow !== window else { return }
-                DispatchQueue.main.async { [weak window] in
-                    guard let window else { return }
-                    Self.centerTrafficLights(window, barHeight: Self.barHeight)
-                }
+            coordinator.observers.append(center.addObserver(of: NSWindow.self, for: .willClose) { [weak window] message in
+                guard let window, message.window !== window else { return }
+                DispatchQueue.main.async { recenter() }
             })
         }
         if translucent {

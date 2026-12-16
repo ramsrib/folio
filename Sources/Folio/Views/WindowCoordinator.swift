@@ -65,6 +65,7 @@ final class WindowCoordinator {
     /// it back while the window is still offscreen.
     private var placedFrames: [VaultRef: NSRect] = [:]
     private var isTerminating = false
+    private var windowObservers: [NotificationCenter.ObservationToken] = []
 
     /// Asks SwiftUI for one more window. Set once a window exists.
     var openWindowAction: (() -> Void)?
@@ -84,14 +85,17 @@ final class WindowCoordinator {
             }
         }
         pendingVaults = session
-        for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification,
-                     NSWindow.didEndLiveResizeNotification] {
-            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] note in
-                guard let window = note.object as? NSWindow else { return }
-                MainActor.assumeIsolated { self?.saveFrame(of: window) }
-            }
-        }
+        let center = NotificationCenter.default
+        // Window frames and close-time saves are handled before AppKit resumes.
+        windowObservers = [
+            center.addObserver(of: NSWindow.self, for: .didMove) { [weak self] in self?.saveFrame(of: $0.window) },
+            center.addObserver(of: NSWindow.self, for: .didResize) { [weak self] in self?.saveFrame(of: $0.window) },
+            center.addObserver(of: NSWindow.self, for: .didEndLiveResize) { [weak self] in self?.saveFrame(of: $0.window) },
+            center.addObserver(of: NSWindow.self, for: .willClose) { [weak self] in self?.windowWillClose($0.window) },
+        ]
     }
+
+    deinit { windowObservers.forEach(NotificationCenter.default.removeObserver) }
 
     // MARK: Window birth & death
 
@@ -120,21 +124,10 @@ final class WindowCoordinator {
     func attach(_ window: NSWindow, to store: VaultStore) {
         guard let i = entries.firstIndex(where: { $0.store === store }) else {
             entries.append(Entry(store: store, window: window))
-            observeClose(window)
             return
         }
         guard entries[i].window !== window else { return }
         entries[i].window = window
-        observeClose(window)
-    }
-
-    private func observeClose(_ window: NSWindow) {
-        NotificationCenter.default.addObserver(
-            forName: NSWindow.willCloseNotification, object: window, queue: nil
-        ) { [weak self] note in
-            guard let window = note.object as? NSWindow else { return }
-            MainActor.assumeIsolated { self?.windowWillClose(window) }
-        }
     }
 
     private func windowWillClose(_ window: NSWindow) {

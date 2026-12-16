@@ -20,49 +20,50 @@ enum KeyboardScroller {
         isActive && !paletteShown
     }
 
+    @MainActor
     final class Coordinator {
         weak var scrollView: NSScrollView?
         var monitor: Any?
-        var canScroll: () -> Bool = { false }
+        var canScroll: @MainActor () -> Bool = { false }
         private var target: CGPoint = .zero
         private var timer: Timer?
         private var pendingG = false
 
         func installMonitor(step: CGFloat = 56) {
             guard monitor == nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            monitor = NSEvent.consumeLocalEvents(matching: .keyDown) { [weak self] event in
                 guard let self, self.canScroll(), let scroll = self.scrollView,
-                      let window = scroll.window, event.window === window else { return event }
+                      let window = scroll.window, event.window === window else { return false }
                 // Don't hijack typing — but only step aside for *editable* responders
                 // (palette search, the editor); read-only text selection still scrolls.
-                if let text = scroll.window?.firstResponder as? NSText, text.isEditable { return event }
+                if let text = scroll.window?.firstResponder as? NSText, text.isEditable { return false }
 
                 let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
                 // ⌘/⌥ shortcuts are never ours.
-                if mods.contains(.command) || mods.contains(.option) { return event }
+                if mods.contains(.command) || mods.contains(.option) { return false }
                 let chars = event.charactersIgnoringModifiers ?? ""
 
                 if mods.contains(.control) {
                     switch chars {
-                    case "d": self.page(fraction: 0.5, up: false); return nil
-                    case "u": self.page(fraction: 0.5, up: true);  return nil
-                    case "f": self.page(fraction: 1.0, up: false); return nil
-                    case "b": self.page(fraction: 1.0, up: true);  return nil
-                    default:  return event   // other ⌃ combos pass through
+                    case "d": self.page(fraction: 0.5, up: false); return true
+                    case "u": self.page(fraction: 0.5, up: true);  return true
+                    case "f": self.page(fraction: 1.0, up: false); return true
+                    case "b": self.page(fraction: 1.0, up: true);  return true
+                    default:  return false   // other ⌃ combos pass through
                     }
                 }
 
                 switch chars {
-                case "j": self.nudge(dx: 0, dy: step);  return nil
-                case "k": self.nudge(dx: 0, dy: -step); return nil
-                case "l": self.nudge(dx: step, dy: 0);  return nil
-                case "h": self.nudge(dx: -step, dy: 0); return nil
-                case "d": self.page(fraction: 0.5, up: false); return nil
-                case "u": self.page(fraction: 0.5, up: true);  return nil
-                case "G": self.jump(toBottom: true);  return nil
-                case "g": self.handleG();             return nil
-                case " ": self.page(fraction: 1.0, up: mods.contains(.shift)); return nil
-                default:  return event
+                case "j": self.nudge(dx: 0, dy: step);  return true
+                case "k": self.nudge(dx: 0, dy: -step); return true
+                case "l": self.nudge(dx: step, dy: 0);  return true
+                case "h": self.nudge(dx: -step, dy: 0); return true
+                case "d": self.page(fraction: 0.5, up: false); return true
+                case "u": self.page(fraction: 0.5, up: true);  return true
+                case "G": self.jump(toBottom: true);  return true
+                case "g": self.handleG();             return true
+                case " ": self.page(fraction: 1.0, up: mods.contains(.shift)); return true
+                default:  return false
                 }
             }
         }
@@ -115,7 +116,10 @@ enum KeyboardScroller {
         }
 
         private func start() {
-            let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in self?.tick() }
+            let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+                // The timer is installed on RunLoop.main and never fired manually.
+                MainActor.assumeIsolated { self?.tick() }
+            }
             RunLoop.main.add(timer, forMode: .common)   // keep gliding during scroll/tracking
             self.timer = timer
         }
@@ -151,6 +155,6 @@ enum KeyboardScroller {
             if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
             stop()
         }
-        deinit { removeMonitor() }
+        isolated deinit { removeMonitor() }
     }
 }

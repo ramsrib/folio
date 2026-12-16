@@ -46,8 +46,8 @@ struct NoteTextRenderer {
     /// Body and dimmed text, from the theme — Paper's dark side warms both.
     var textColor: NSColor = .labelColor
     var secondaryTextColor: NSColor = .secondaryLabelColor
-    var onOpenLink: (URL) -> Bool = { _ in false }
-    var onToggleTask: (Int) -> Void = { _ in }
+    var onOpenLink: @MainActor (URL) -> Bool = { _ in false }
+    var onToggleTask: @MainActor (Int) -> Void = { _ in }
 
     private var lineSpacing: CGFloat { bodySize * Typography.lineSpacing }
     private var blockSpacing: CGFloat { bodySize * Typography.blockSpacing }
@@ -436,13 +436,14 @@ extension NSAttributedString {
 }
 
 /// A native checkbox gives assistive technology a label, value and press action.
+@MainActor
 final class TaskCheckboxAttachment: NSTextAttachment {
     let label: String
     let checked: Bool
-    let toggle: () -> Void
+    let toggle: @MainActor () -> Void
     weak var liveProvider: NSTextAttachmentViewProvider?
 
-    init(label: String, checked: Bool, size: CGFloat, tint: NSColor, toggle: @escaping () -> Void) {
+    init(label: String, checked: Bool, size: CGFloat, tint: NSColor, toggle: @escaping @MainActor () -> Void) {
         self.label = label.isEmpty ? "Task" : label
         self.checked = checked
         self.toggle = toggle
@@ -461,27 +462,30 @@ final class TaskCheckboxAttachment: NSTextAttachment {
 
     required init?(coder: NSCoder) { nil }
 
-    override func viewProvider(for parentView: NSView?, location: NSTextLocation,
+    nonisolated override func viewProvider(for parentView: NSView?, location: NSTextLocation,
                                textContainer: NSTextContainer?) -> NSTextAttachmentViewProvider? {
-        let provider = TaskCheckboxViewProvider(textAttachment: self, parentView: parentView,
-                                                textLayoutManager: textContainer?.textLayoutManager,
-                                                location: location)
-        liveProvider = provider
-        return provider
+        TaskCheckboxViewProvider(textAttachment: self, parentView: parentView,
+                                 textLayoutManager: textContainer?.textLayoutManager, location: location)
     }
 }
 
+@MainActor
 private final class TaskCheckboxViewProvider: NSTextAttachmentViewProvider {
-    override func loadView() {
-        guard let checkbox = textAttachment as? TaskCheckboxAttachment else { return }
-        let button = ReaderTaskButton(checkboxWithTitle: "", target: self, action: #selector(toggle))
-        button.state = checkbox.checked ? .on : .off
-        button.controlSize = .small
-        button.refusesFirstResponder = true
-        button.setAccessibilityRole(.checkBox)
-        button.setAccessibilityLabel(checkbox.label)
-        button.setAccessibilityValue(NSNumber(value: checkbox.checked ? 1 : 0))
-        view = button
+    nonisolated override func loadView() {
+        // The reader's main-actor NSTextView installs the provider; the alias is used only inside the synchronous actor check.
+        nonisolated(unsafe) let provider = self
+        MainActor.assumeIsolated {
+            guard let checkbox = provider.textAttachment as? TaskCheckboxAttachment else { return }
+            let button = ReaderTaskButton(checkboxWithTitle: "", target: provider, action: #selector(toggle))
+            button.state = checkbox.checked ? .on : .off
+            button.controlSize = .small
+            button.refusesFirstResponder = true
+            button.setAccessibilityRole(.checkBox)
+            button.setAccessibilityLabel(checkbox.label)
+            button.setAccessibilityValue(NSNumber(value: checkbox.checked ? 1 : 0))
+            provider.view = button
+            checkbox.liveProvider = provider
+        }
     }
 
     @objc private func toggle(_ sender: NSButton) {

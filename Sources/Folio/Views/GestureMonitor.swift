@@ -30,6 +30,7 @@ struct GestureMonitor: NSViewRepresentable {
         coordinator.removeMonitors()
     }
 
+    @MainActor
     final class Coordinator {
         let vault: VaultStore
         let settings: AppSettings
@@ -55,18 +56,21 @@ struct GestureMonitor: NSViewRepresentable {
         func install(on view: NSView) {
             self.view = view
             if swipeMonitor == nil {
-                swipeMonitor = NSEvent.addLocalMonitorForEvents(matching: .swipe) { [weak self] event in
-                    self?.handleSwipe(event) ?? event
+                swipeMonitor = NSEvent.consumeLocalEvents(matching: .swipe) { [weak self] event in
+                    guard let self else { return false }
+                    return self.handleSwipe(event)
                 }
             }
             if magnifyMonitor == nil {
-                magnifyMonitor = NSEvent.addLocalMonitorForEvents(matching: .magnify) { [weak self] event in
-                    self?.handleMagnify(event) ?? event
+                magnifyMonitor = NSEvent.consumeLocalEvents(matching: .magnify) { [weak self] event in
+                    guard let self else { return false }
+                    return self.handleMagnify(event)
                 }
             }
             if keyMonitor == nil {
-                keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                    self?.handleKey(event) ?? event
+                keyMonitor = NSEvent.consumeLocalEvents(matching: .keyDown) { [weak self] event in
+                    guard let self else { return false }
+                    return self.handleKey(event)
                 }
             }
         }
@@ -74,25 +78,20 @@ struct GestureMonitor: NSViewRepresentable {
         /// Global Esc: dismiss whichever palette/overlay is open. Each palette has
         /// its own `onExitCommand`, but that only fires when the palette actually
         /// holds focus — opened from the command palette (or with focus elsewhere),
-        /// Esc used to fall through to nothing. This monitor is the reliable path;
-        /// when no palette is open the event passes through untouched (find bar,
-        /// editor's Esc-to-reading, `[[` completion all keep their behavior).
-        private func handleKey(_ event: NSEvent) -> NSEvent? {
+        /// Esc used to fall through to nothing. In reading mode the monitor
+        /// signals the find bar. In edit mode, the text view and its completion
+        /// picker handle Esc once any palette is dismissed.
+        private func handleKey(_ event: NSEvent) -> Bool {
             guard event.keyCode == 53,                      // Esc
-                  let win = view?.window, event.window === win else { return event }
-            let handled = MainActor.assumeIsolated { () -> Bool in
-                if ui.anyPaletteShown { ui.dismissPalettes(); return true }
-                if ui.mode == .read {
-                    // Reading mode often has NO first responder, so an unclaimed
-                    // Esc reaches the window and AppKit plays the unhandled-key
-                    // funk. Esc's only job here is closing the find bar — pulse
-                    // that and always consume, so it can never thunk.
-                    ui.escapePulse &+= 1
-                    return true
-                }
-                return false   // edit mode: the text view's cancelOperation owns Esc
+                  let win = view?.window, event.window === win else { return false }
+            if ui.anyPaletteShown { ui.dismissPalettes(); return true }
+            if ui.mode == .read {
+                // Reading mode can have no first responder. Always consume Esc
+                // here so it closes the find bar without AppKit's unhandled-key beep.
+                ui.escapePulse &+= 1
+                return true
             }
-            return handled ? nil : event
+            return false   // edit mode: the text view's cancelOperation owns Esc
         }
 
         /// Map a horizontal swipe to Back/Forward. Direction per the NSEvent.h header:
@@ -100,53 +99,42 @@ struct GestureMonitor: NSViewRepresentable {
         /// swipe. Safari pages *back* on a rightward swipe (the page slides right to
         /// reveal the previous one), so rightward (deltaX < 0) → Back, matching Safari.
         /// (Note: the SDK's sign is the opposite of what a naive reading suggests, so
-        /// this is verified against the header, not assumed.) Returns nil to consume a
-        /// handled swipe, else the event to pass it through.
-        private func handleSwipe(_ event: NSEvent) -> NSEvent? {
-            guard let win = view?.window, event.window === win else { return event }
+        /// this is verified against the header, not assumed.) Returns whether the
+        /// monitor consumed the swipe.
+        private func handleSwipe(_ event: NSEvent) -> Bool {
+            guard let win = view?.window, event.window === win else { return false }
             let dx = event.deltaX
-            guard dx != 0 else { return event }   // ignore vertical swipes
-            // Local monitors are delivered on the main thread, so hopping to the
-            // MainActor-isolated store is safe to assert rather than dispatch. Return
-            // a Bool (not the NSEvent) out of the hop — NSEvent isn't Sendable and
-            // can't cross the actor boundary in the Swift 6 language mode.
-            let handled = MainActor.assumeIsolated { () -> Bool in
-                // Never navigate the note *behind* an open palette.
-                guard !ui.anyPaletteShown else { return false }
-                if dx < 0 {
-                    guard vault.canGoBack else { return false }
-                    vault.goBack()
-                } else {
-                    guard vault.canGoForward else { return false }
-                    vault.goForward()
-                }
-                return true
+            guard dx != 0 else { return false }   // ignore vertical swipes
+            // Never navigate the note behind an open palette.
+            guard !ui.anyPaletteShown else { return false }
+            if dx < 0 {
+                guard vault.canGoBack else { return false }
+                vault.goBack()
+            } else {
+                guard vault.canGoForward else { return false }
+                vault.goForward()
             }
-            return handled ? nil : event   // consume when handled, else pass through
+            return true
         }
 
         /// Pinch → step the reading body size. Adjusts the reading font (harmless in
         /// write mode, where it's not shown). Consumes the event either way so a pinch
         /// never falls through to some other magnify handler.
-        private func handleMagnify(_ event: NSEvent) -> NSEvent? {
-            guard let win = view?.window, event.window === win else { return event }
+        private func handleMagnify(_ event: NSEvent) -> Bool {
+            guard let win = view?.window, event.window === win else { return false }
             // A pinch over an open palette shouldn't resize the note behind it.
-            let paletteShown = MainActor.assumeIsolated { ui.anyPaletteShown }
-            guard !paletteShown else { return event }
+            guard !ui.anyPaletteShown else { return false }
             if event.phase.contains(.began) { magAccum = 0 }
             magAccum += event.magnification
-            // Delivered on the main thread → safe to touch the MainActor settings.
-            MainActor.assumeIsolated {
-                while magAccum >= magStep {
-                    settings.biggerText()
-                    magAccum -= magStep
-                }
-                while magAccum <= -magStep {
-                    settings.smallerText()
-                    magAccum += magStep
-                }
+            while magAccum >= magStep {
+                settings.biggerText()
+                magAccum -= magStep
             }
-            return nil   // always consume a pinch so it never falls through
+            while magAccum <= -magStep {
+                settings.smallerText()
+                magAccum += magStep
+            }
+            return true   // always consume a pinch so it never falls through
         }
 
         func removeMonitors() {
@@ -155,6 +143,17 @@ struct GestureMonitor: NSViewRepresentable {
             if let keyMonitor { NSEvent.removeMonitor(keyMonitor); self.keyMonitor = nil }
         }
 
-        deinit { removeMonitors() }
+        isolated deinit { removeMonitors() }
+    }
+}
+
+extension NSEvent {
+    @MainActor
+    static func consumeLocalEvents(matching mask: EventTypeMask,
+                                   handler: @escaping @MainActor (NSEvent) -> Bool) -> Any? {
+        addLocalMonitorForEvents(matching: mask) { event in
+            // AppKit calls local monitors on the main thread, so this closure inherits MainActor.
+            handler(event) ? nil : event
+        }
     }
 }

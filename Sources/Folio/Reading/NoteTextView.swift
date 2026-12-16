@@ -37,8 +37,8 @@ struct NoteTextView: NSViewRepresentable {
     let headingsReady: Bool
     let vaultURL: URL?
     let loadRemoteImages: Bool
-    var onToggleTask: (Int) -> Void = { _ in }
-    var onOpenLink: (URL) -> Bool = { _ in false }
+    var onToggleTask: @MainActor (Int) -> Void = { _ in }
+    var onOpenLink: @MainActor (URL) -> Bool = { _ in false }
     var onConsumedScrollRequest: () -> Void = {}
 
     func makeNSView(context: Context) -> NSScrollView {
@@ -74,6 +74,8 @@ struct NoteTextView: NSViewRepresentable {
         tv.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
         // Decorated paragraphs get a fragment that paints its own card/bar/rule
         // (see `DecoratedLayoutFragment`).
+        // Attachments measure NSHostingViews synchronously in this text view's layout.
+        tv.textLayoutManager?.layoutQueue = nil
         tv.textLayoutManager?.delegate = context.coordinator
         tv.onToggleTask = onToggleTask
 
@@ -136,6 +138,7 @@ struct NoteTextView: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
+    // This delegate only serves the reader layout manager, which lays out synchronously on the main actor.
     @MainActor
     final class Coordinator: NSObject, NSTextViewDelegate, @preconcurrency NSTextLayoutManagerDelegate {
         var parent: NoteTextView
@@ -435,7 +438,7 @@ final class NoteContentTextView: NSTextView {
     var findMatch = Highlight(background: .systemYellow.withAlphaComponent(0.4))
     var findCurrentMatch = Highlight(background: .systemOrange.withAlphaComponent(0.9),
                                      foreground: .black)
-    var onToggleTask: (Int) -> Void = { _ in }
+    var onToggleTask: @MainActor (Int) -> Void = { _ in }
 
     // MARK: Layout
 
@@ -653,17 +656,15 @@ final class NoteContentTextView: NSTextView {
         scheduleHealPass()
     }
 
-    private var scrollObserver: NSObjectProtocol?
+    private var scrollObserver: NotificationCenter.ObservationToken?
     override func viewDidMoveToSuperview() {
         super.viewDidMoveToSuperview()
         if let observer = scrollObserver { NotificationCenter.default.removeObserver(observer) }
         scrollObserver = nil
         guard let clip = superview as? NSClipView else { return }
         clip.postsBoundsChangedNotifications = true
-        scrollObserver = NotificationCenter.default.addObserver(
-            forName: NSView.boundsDidChangeNotification, object: clip, queue: .main
-        ) { [weak self] _ in
-            self?.scheduleHealPass()
+        scrollObserver = NotificationCenter.default.addObserver(of: clip, for: .boundsDidChange) {
+            [weak self] _ in self?.scheduleHealPass()
         }
     }
 

@@ -129,6 +129,7 @@ struct LivePreviewEditor: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
+    // The editor owns and mutates this storage on the main actor, and the delegate is called during each edit.
     @MainActor
     final class Coordinator: NSObject, NSTextViewDelegate, @preconcurrency NSTextStorageDelegate {
         var parent: LivePreviewEditor

@@ -67,11 +67,12 @@ struct FolioApp: App {
 }
 
 /// Behave as a regular foreground app even when launched unbundled via `swift run`.
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Windows, routing and the session all live in the coordinator. Created here
     /// so it exists before any scene body runs.
-    @MainActor private static let sharedCoordinator = WindowCoordinator()
-    @MainActor var coordinator: WindowCoordinator { Self.sharedCoordinator }
+    private static let sharedCoordinator = WindowCoordinator()
+    var coordinator: WindowCoordinator { Self.sharedCoordinator }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
@@ -85,21 +86,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // case: summon the launch window, whose `.task` runs the coordinator's
         // bootstrap and releases the buffered open.
         DispatchQueue.main.async {
-            MainActor.assumeIsolated {
-                if self.coordinator.needsLaunchWindow { self.coordinator.openWindowAction?() }
-            }
+            if self.coordinator.needsLaunchWindow { self.coordinator.openWindowAction?() }
         }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        MainActor.assumeIsolated {
-            coordinator.prepareToTerminate() ? .terminateNow : .terminateCancel
-        }
+        coordinator.prepareToTerminate() ? .terminateNow : .terminateCancel
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        MainActor.assumeIsolated { coordinator.applicationWillTerminate() }
+        coordinator.applicationWillTerminate()
     }
 
     // MARK: - Dock menu (recent notes + vaults)
@@ -109,7 +106,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// a wholly empty menu returns nil (no reference to the store yet, or a fresh
     /// launch with no history).
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
-        guard let store = MainActor.assumeIsolated({ coordinator.keyStore }) else { return nil }
+        guard let store = coordinator.keyStore else { return nil }
         let menu = NSMenu()
 
         // Recents can go stale (file trashed, vault folder moved since) — a Dock
@@ -158,13 +155,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // Dock menu actions fire on the main thread, so touching the MainActor store
     // directly is safe. Recent notes are per-vault, so the note is in the open
     // vault and `select` resolves it.
-    @MainActor @objc private func openRecentNote(_ sender: NSMenuItem) {
+    @objc private func openRecentNote(_ sender: NSMenuItem) {
         guard let url = sender.representedObject as? URL,
               FileManager.default.fileExists(atPath: url.path) else { NSSound.beep(); return }
         coordinator.keyStore?.select(url)
     }
 
-    @MainActor @objc private func openRecentVault(_ sender: NSMenuItem) {
+    @objc private func openRecentVault(_ sender: NSMenuItem) {
         guard let url = sender.representedObject as? URL,
               FileManager.default.fileExists(atPath: url.path) else { NSSound.beep(); return }
         coordinator.open(VaultRef(url))   // a vault opens a window; it never replaces one
@@ -174,7 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// (file URLs) and `folio://` deep links. URLs can arrive before the window
     /// exists (open-at-launch), so buffer until `urlHandler` is wired.
     func application(_ application: NSApplication, open urls: [URL]) {
-        MainActor.assumeIsolated { coordinator.handleExternal(urls) }
+        coordinator.handleExternal(urls)
     }
 
     private func configureAppIcon() {
