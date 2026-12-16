@@ -132,7 +132,8 @@ Everything in this list is implemented. Anything not in it, assume it isn't.
 - Autosave, debounced ~500 ms, written atomically. A save only ever *updates* a note — it never
   creates one — so a file deleted out from under an open tab is not resurrected by a pending write.
 - A pending save is written before the window closes or the app quits (and on iOS when the app
-  leaves the foreground). If it can't be written, quitting stops and says so instead of dropping it.
+  leaves the foreground). If it can't be written, quit offers to keep a recovery copy (in
+  `~/Library/Application Support/Folio/Recovered Notes`) instead of dropping it.
 - Saves write **through symlinks** (`CLAUDE.md → AGENTS.md` stays a link) and keep a UTF-8 BOM and
   the file's line endings. A failed write leaves the note unsaved and tells you, rather than
   pretending it saved.
@@ -213,7 +214,8 @@ An iOS target exists and builds, but it is a **partial reader**, not a peer of t
   settings.
 - Editing is a plain `TextEditor`, saving through the same lossless debounced write.
 
-Find in page works in reading mode.
+Find in page works in reading mode, and images load through the same loader as the Mac (with the
+same **Load remote images** setting).
 
 **Not on iOS:** the Live Preview editor, external-change watching (pull to refresh instead),
 backlinks, outline, tabs, and the command palette. iOS also still runs the older

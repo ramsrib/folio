@@ -99,9 +99,11 @@ time** — deliberately not an index.
   where the properties card and tables are attachments rather than text — so
   heavy frontmatter or tables before the hit can land on a neighbor. Exact in
   writing mode, which searches the buffer itself.
-- **Freshness:** a debounce (150 ms), a generation counter (stale in-flight
-  scans are discarded; scans check cancellation between files), and a re-run
-  when `VaultStore.revision` bumps (any watcher-observed change).
+- **Freshness:** a debounce (150 ms), a generation counter (a stale in-flight
+  scan's *results* are discarded, but the text it already read stays in the
+  cache, so fast typing on a cold vault still makes progress; scans check
+  cancellation between files), and a re-run when `VaultStore.revision` bumps
+  (any watcher-observed change).
 - **When this answer changes:** ~10k+ notes or vault text in the hundreds of
   MB. The upgrade is SQLite FTS5 (in the OS, no dependency), treated as a
   disposable cache rebuilt from disk. All matching is isolated in one `scan()`
@@ -136,6 +138,52 @@ selectors and enclosing marks: admitting `\p{M}` freely let an invisible
 variation selector make `#a` and `#a<VS16>` two picker entries that render
 identically.
 
+## Saving: never the only copy
+
+Every write of a note (autosave, flush, rename's link rewrites) goes through one
+helper, `VaultStore.writeNote`, which holds the rules that keep a file the
+user's:
+
+- **Through symlinks.** It writes the resolved target atomically, so
+  `CLAUDE.md → AGENTS.md` stays one file. A plain atomic write replaces the
+  link with a regular file and silently forks the note.
+- **Bytes it didn't author survive.** A leading UTF-8 BOM is kept (Foundation
+  strips it on read), and line endings stay as they are.
+- **Compare before overwrite.** The bytes on disk are compared with the bytes
+  Folio last read or wrote. If an agent, git or a sync changed the file under a
+  pending edit, the edit goes to a sibling conflict copy, the note reloads the
+  disk version, and the user is told. If the sibling can't be written (its folder
+  is gone), the copy falls back to the vault root, then Application Support's
+  `Folio/Recovered Notes`. A note never blocks navigation or quit once its edit
+  is safe somewhere.
+- **A failure is not a save.** A failed write leaves the note dirty and
+  reports. Recording it as saved would drop the edit at the next note switch.
+- **Flush before the store goes away:** on window close, at quit
+  (`applicationShouldTerminate`, which offers recovery rather than trapping the
+  user), and on iOS when the scene leaves the foreground.
+- A save re-indexes the note's links and tags. The watcher ignores Folio's own
+  writes, so nothing else would.
+
+Rename plans its link rewrites off the main actor. A rewrite is applied only if
+that file is unchanged since it was read (id, inode, size, mtime), and only to
+links that resolved to the renamed note *before* the move (two notes may share a
+base name).
+
+## What counts as code
+
+`CodeRanges` (Models/) is the one definition of fenced code (backtick or tilde,
+three or more, closed by the same character at least as long with no info
+string, up to three spaces of indent, inside lists and quotes) and of inline code
+spans (matching backtick runs). The parser, the reader's inline transform, the
+editor highlighter, the tag index, the outline and rename all ask it. Before it
+existed, five copies disagreed. Shell snippets lost their `==`, `[[ -n … ]]`
+became links, `# comments` became headings and `#include` became a tag.
+
+The editor restyles only the paragraphs an edit touches, using the document's
+fence and frontmatter context. An edit to a delimiter (a fence line or
+frontmatter `---`) restyles everything after it, and tests compare single-character
+edits against a full pass.
+
 ## Memory model
 
 Disk is the store; memory holds what's active. Everything below is a
@@ -145,7 +193,8 @@ disposable cache — emptying any of them loses nothing.
 |---|---|---|
 | always | file list (names/paths), open note text, link/tag indexes | ~vault metadata |
 | while search palette open | full text of all notes (mtime-keyed) | vault text size |
-| app lifetime, bounded | parsed blocks (~24 docs), rendered lines (~4096), highlighted code (~512), decoded images (~64, mtime-keyed) | crude reset on overflow |
+| app lifetime, bounded | parsed blocks (~24 docs), rendered lines (~4096, shared by the Mac and iOS readers), highlighted code (~512) | crude reset on overflow |
+| app lifetime, bounded | decoded images, local (path + mtime + size) and remote (`https` only, ≤16 MB, downsampled to 3200 px) | `NSCache`, 64 images / 64 MB |
 | session | per-note scroll offsets, navigation history (~100), recently closed tabs (~20) | small |
 
 ## Reading pipeline
