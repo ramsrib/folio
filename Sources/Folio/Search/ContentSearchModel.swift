@@ -112,7 +112,7 @@ final class ContentSearchModel: ObservableObject {
         return q.split(whereSeparator: { $0.isWhitespace }).map(String.init)
     }
 
-    private nonisolated static func scan(
+    @concurrent private static func scan(
         query: String, files: [MarkdownFile], cache: [URL: (mtime: Date, text: String)],
         readText: @Sendable (URL) -> String?
     ) async -> Outcome {

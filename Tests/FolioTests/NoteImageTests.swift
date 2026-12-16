@@ -132,6 +132,7 @@ struct NoteImageTests {
         #expect(image?.width == (fixture == "at-limit" ? 1 : nil))
     }
 
+    // URLProtocol requires restating Sendable. The fixture adds no shared instance state.
     private final class ImageResponse: URLProtocol, @unchecked Sendable {
         override class func canInit(with request: URLRequest) -> Bool { true }
         override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }

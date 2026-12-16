@@ -1,10 +1,11 @@
 import Foundation
 import ImageIO
+import Synchronization
 #if os(macOS)
 import AppKit
 #endif
 
-struct NoteImageReference: Hashable {
+struct NoteImageReference: Hashable, Sendable {
     let path: String
     let width: CGFloat?
     let remoteURL: URL?
@@ -46,12 +47,12 @@ struct NoteImageReference: Hashable {
 enum NoteImageLoader {
     private static let maxDimension = 3200
     private static let maxDownload = 16 * 1024 * 1024
-    private static let cache: NSCache<NSString, CGImage> = {
+    private static let cache = Mutex({
         let cache = NSCache<NSString, CGImage>()
         cache.countLimit = 64
         cache.totalCostLimit = 64 * 1024 * 1024
         return cache
-    }()
+    }())
 
     private static let session = makeSession(configuration: .ephemeral)
 
@@ -76,8 +77,8 @@ enum NoteImageLoader {
                                 allowsRemote: Bool, configuration: URLSessionConfiguration? = nil) async -> CGImage? {
         if let url = reference.remoteURL {
             guard allowsRemote else { return nil }
-            let key = url.absoluteString as NSString
-            if let hit = cache.object(forKey: key) { return hit }
+            let key = url.absoluteString
+            if let hit = cachedImage(for: key) { return hit }
             let configuredSession = configuration.map(makeSession(configuration:))
             defer { configuredSession?.invalidateAndCancel() }
             let session = configuredSession ?? Self.session
@@ -103,8 +104,8 @@ enum NoteImageLoader {
             let url = candidate.resolvingSymlinksInPath()
             guard let metadata = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey]),
                   metadata.isRegularFile == true else { continue }
-            let key = "\(url.path)|\(String(describing: metadata.contentModificationDate))|\(metadata.fileSize ?? 0)" as NSString
-            if let hit = cache.object(forKey: key) { return hit }
+            let key = "\(url.path)|\(String(describing: metadata.contentModificationDate))|\(metadata.fileSize ?? 0)"
+            if let hit = cachedImage(for: key) { return hit }
             guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
                   let image = decode(source, svg: {
                       guard let size = metadata.fileSize, size <= maxDownload else { return nil }
@@ -116,8 +117,13 @@ enum NoteImageLoader {
         return nil
     }
 
-    private static func remember(_ image: CGImage, for key: NSString) {
-        cache.setObject(image, forKey: key, cost: image.bytesPerRow * image.height)
+    private static func cachedImage(for key: String) -> CGImage? {
+        cache.withLock { $0.object(forKey: key as NSString) }
+    }
+
+    private static func remember(_ image: CGImage, for key: String) {
+        let cost = image.bytesPerRow * image.height
+        cache.withLock { $0.setObject(image, forKey: key as NSString, cost: cost) }
     }
 
     private static func decode(_ source: CGImageSource, svg: () -> Data?) -> CGImage? {

@@ -408,6 +408,7 @@ final class VaultStore: ObservableObject {
     private func trimClosed() { if recentlyClosed.count > 20 { recentlyClosed.removeFirst(recentlyClosed.count - 20) } }
 
     private func startWatching() {
+        watcher?.stop()
         watcher = nil
         refreshDebounce?.cancel()
         pendingEvents.removeAll()
@@ -1493,7 +1494,7 @@ final class VaultStore: ObservableObject {
     private var renameTask: Task<Void, Never>?
 
     @discardableResult
-    func rename(_ id: URL, to newName: String, afterPlanning: (() -> Void)? = nil) -> Task<Void, Never> {
+    func rename(_ id: URL, to newName: String, afterPlanning: (@MainActor () -> Void)? = nil) -> Task<Void, Never> {
         let previous = renameTask
         let root = vaultURL
         let task = Task { [weak self] in
@@ -1505,7 +1506,7 @@ final class VaultStore: ObservableObject {
         return task
     }
 
-    private func performRename(_ id: URL, to newName: String, root: URL, afterPlanning: (() -> Void)?) async {
+    private func performRename(_ id: URL, to newName: String, root: URL, afterPlanning: (@MainActor () -> Void)?) async {
         // Rename takes a file name. Keeping only the last component prevents a move.
         let trimmed = ((newName.trimmingCharacters(in: .whitespacesAndNewlines))
             as NSString).lastPathComponent

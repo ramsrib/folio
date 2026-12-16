@@ -39,6 +39,7 @@ struct ContentSearchTests {
         let release = DispatchSemaphore(value: 0)
         let reads = Mutex<[URL: Int]>([:])
         let model = ContentSearchModel { url in
+            #expect(!Thread.isMainThread)
             let count = reads.withLock { counts in
                 counts[url, default: 0] += 1
                 return counts[url, default: 0]
