@@ -53,15 +53,16 @@ enum NoteImageLoader {
         return cache
     }()
 
-    private static let session: URLSession = {
-        let configuration = URLSessionConfiguration.ephemeral
+    private static let session = makeSession(configuration: .ephemeral)
+
+    private static func makeSession(configuration: URLSessionConfiguration) -> URLSession {
         configuration.httpShouldSetCookies = false
         configuration.urlCredentialStorage = nil
         configuration.urlCache = nil
         configuration.timeoutIntervalForRequest = 15
         configuration.timeoutIntervalForResource = 30
         return URLSession(configuration: configuration, delegate: HTTPSRedirects(), delegateQueue: nil)
-    }()
+    }
 
     private final class HTTPSRedirects: NSObject, URLSessionTaskDelegate {
         func urlSession(_ session: URLSession, task: URLSessionTask,
@@ -72,11 +73,14 @@ enum NoteImageLoader {
     }
 
     @concurrent static func load(_ reference: NoteImageReference, noteURL: URL?, vaultURL: URL?,
-                                allowsRemote: Bool, using session: URLSession = NoteImageLoader.session) async -> CGImage? {
+                                allowsRemote: Bool, configuration: URLSessionConfiguration? = nil) async -> CGImage? {
         if let url = reference.remoteURL {
             guard allowsRemote else { return nil }
             let key = url.absoluteString as NSString
             if let hit = cache.object(forKey: key) { return hit }
+            let configuredSession = configuration.map(makeSession(configuration:))
+            defer { configuredSession?.invalidateAndCancel() }
+            let session = configuredSession ?? Self.session
             guard let (bytes, response) = try? await session.bytes(from: url),
                   let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
                   response.expectedContentLength <= maxDownload else { return nil }

@@ -143,6 +143,37 @@ struct VaultStoreiOSTests {
         #expect(try v.read("Projects/Ideas.md") == "- rewritten\n")
     }
 
+    @Test("When the vault disappears the draft reaches Application Support and switching still works")
+    func removedVaultRecoversToApplicationSupport() throws {
+        let v = try TempVault()
+        let next = try TempVault()
+        let name = "Draft-\(UUID().uuidString)"
+        let original = try v.write("sub/\(name).md", "original")
+        let fm = FileManager.default
+        let support = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                 appropriateFor: nil, create: true)
+        let recovery = support.appendingPathComponent("Folio/Recovered Notes", isDirectory: true)
+        func copies() -> [URL] {
+            ((try? fm.contentsOfDirectory(at: recovery, includingPropertiesForKeys: nil)) ?? [])
+                .filter { $0.lastPathComponent.hasPrefix(name + " (") }
+        }
+        defer { for copy in copies() { try? fm.removeItem(at: copy) } }
+
+        let store = VaultStore()
+        store.setVault(v.root, persistBookmark: false)
+        store.select(original)
+        store.content = "draft on iOS"
+        store.contentEdited()
+        try fm.removeItem(at: v.root)
+
+        #expect(store.setVault(next.root, persistBookmark: false))
+        #expect(store.vaultURL == next.root)
+        #expect(!fm.fileExists(atPath: v.root.path))
+        let copy = try #require(copies().first)
+        #expect(try String(contentsOf: copy, encoding: .utf8) == "draft on iOS")
+        #expect(copies().count == 1)
+    }
+
     @Test("Toggling a task checkbox rewrites the marker in place")
     func toggleTask() throws {
         let v = try sampleVault()

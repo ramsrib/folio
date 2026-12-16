@@ -94,7 +94,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         MainActor.assumeIsolated {
-            coordinator.flushOpenWindows() ? .terminateNow : .terminateCancel
+            coordinator.prepareToTerminate() ? .terminateNow : .terminateCancel
         }
     }
 

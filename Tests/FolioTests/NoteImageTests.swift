@@ -97,14 +97,12 @@ struct NoteImageTests {
     func remoteLoad() async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [ImageResponse.self]
-        let session = URLSession(configuration: configuration)
-        defer { session.invalidateAndCancel() }
         let reference = NoteImageReference("https://example.com/\(UUID()).png")
         let off = await NoteImageLoader.load(reference, noteURL: nil, vaultURL: nil,
-                                             allowsRemote: false, using: session)
+                                             allowsRemote: false, configuration: configuration)
         #expect(off == nil)
         let image = await NoteImageLoader.load(reference, noteURL: nil, vaultURL: nil,
-                                                allowsRemote: true, using: session)
+                                                allowsRemote: true, configuration: configuration)
         #expect(image?.height == 1)
         let cached = await NoteImageLoader.load(reference, noteURL: nil, vaultURL: nil,
                                                 allowsRemote: true)
@@ -113,15 +111,62 @@ struct NoteImageTests {
         #expect(disabled == nil)
     }
 
+    @Test("The image session follows HTTPS redirects and refuses a downgrade", arguments: ["https", "http"])
+    func remoteRedirect(scheme: String) async {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ImageResponse.self]
+        let reference = NoteImageReference("https://example.com/\(UUID())/redirect-\(scheme)")
+        let image = await NoteImageLoader.load(reference, noteURL: nil, vaultURL: nil,
+                                               allowsRemote: true, configuration: configuration)
+        #expect(image?.height == (scheme == "https" ? 1 : nil))
+    }
+
+    @Test("The remote image cap checks both the length header and the streamed body",
+          arguments: ["large-header", "large-stream", "at-limit"])
+    func downloadLimit(fixture: String) async {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ImageResponse.self]
+        let reference = NoteImageReference("https://example.com/\(UUID())/\(fixture)")
+        let image = await NoteImageLoader.load(reference, noteURL: nil, vaultURL: nil,
+                                               allowsRemote: true, configuration: configuration)
+        #expect(image?.width == (fixture == "at-limit" ? 1 : nil))
+    }
+
     private final class ImageResponse: URLProtocol, @unchecked Sendable {
         override class func canInit(with request: URLRequest) -> Bool { true }
         override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
         override func startLoading() {
+            let url = request.url!
+            let fixture = url.lastPathComponent
+            if fixture.hasPrefix("redirect-") {
+                var destination = URLComponents(url: url.deletingLastPathComponent().appendingPathComponent("image"),
+                                                resolvingAgainstBaseURL: false)!
+                destination.scheme = String(fixture.dropFirst("redirect-".count))
+                let redirected = destination.url!
+                let response = HTTPURLResponse(url: url, statusCode: 302, httpVersion: nil,
+                                               headerFields: ["Location": redirected.absoluteString])!
+                client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: redirected), redirectResponse: response)
+                client?.urlProtocolDidFinishLoading(self)
+                return
+            }
             let data = NoteImageTests.png
-            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil,
-                                           headerFields: ["Content-Length": String(data.count)])!
+            let limit = 16 * 1024 * 1024
+            let headers: [String: String]?
+            switch fixture {
+            case "large-header": headers = ["Content-Length": String(limit + 1)]
+            case "large-stream", "at-limit": headers = nil
+            default: headers = ["Content-Length": String(data.count)]
+            }
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: data)
+            if fixture == "large-stream" || fixture == "at-limit" {
+                let size = fixture == "at-limit" ? limit : limit + 1
+                let padding = Data(count: 256 * 1024)
+                for start in stride(from: data.count, to: size, by: padding.count) {
+                    client?.urlProtocol(self, didLoad: padding.prefix(size - start))
+                }
+            }
             client?.urlProtocolDidFinishLoading(self)
         }
         override func stopLoading() {}

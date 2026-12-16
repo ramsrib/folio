@@ -50,7 +50,6 @@ enum MarkdownParser {
     private static let referenceDestinationRx = rx(#"^(<[^<>\n]*>|\S+?)(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^)]*\)))?[ \t]*$"#)
     private static let htmlBlockRx = rx(#"(?i)^</?(?:address|article|aside|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|head|header|hr|html|iframe|legend|li|main|menu|nav|ol|p|pre|script|section|style|summary|table|tbody|td|textarea|tfoot|th|thead|title|tr|ul)(?=[ \t/>]|$)"#)
     private static let rawHTMLRx = rx(#"(?i)^<(pre|script|style|textarea)(?=[ \t/>]|$)"#)
-    private static let blankLineRx = rx(#"\r?\n[ \t]*(?=\r?\n)"#)
 
     /// Does this run of lines look like one paragraph wrapped at a column, rather
     /// than lines someone broke on purpose?
@@ -92,43 +91,13 @@ enum MarkdownParser {
         }
     }
 
-    struct SyntaxRanges {
-        var frontmatter: NSRange?
-        var blockCode: [NSRange] = []
-        var inlineCode: [InlineMarkdown.CodeSpan] = []
-        var ignored: [NSRange] = []
-
-        var excluded: [NSRange] {
-            (blockCode + inlineCode.map(\.whole) + ignored + [frontmatter].compactMap { $0 })
-                .sorted { $0.location < $1.location }
-        }
-    }
-
-    static func syntaxRanges(in content: String) -> SyntaxRanges {
-        let document = scan(content)
-        var syntax = document.syntax
-        let ns = content as NSString
-        var start = 0
-        // A backtick in one paragraph cannot close a span across a blank line
-        // or across a block whose contents are parsed as literal text.
-        let blankLines = blankLineRx.matches(in: content, range: full(content)).map(\.range)
-        let blockEdges = document.inlineBoundaries.map { NSRange(location: $0, length: 0) }
-        for boundary in (syntax.excluded + blankLines + blockEdges).sorted(by: { $0.location < $1.location }) {
-            if boundary.location > start {
-                syntax.inlineCode += InlineMarkdown.codeSpans(in: ns,
-                    range: NSRange(location: start, length: boundary.location - start))
-            }
-            start = max(start, NSMaxRange(boundary))
-        }
-        syntax.inlineCode += InlineMarkdown.codeSpans(in: ns,
-            range: NSRange(location: start, length: ns.length - start))
-        return syntax
+    static func sourceBoundaries(in content: String) -> CodeRanges.Boundaries {
+        scan(content).boundaries
     }
 
     private struct Scan {
         var blocks: [Block] = []
-        var syntax = SyntaxRanges()
-        var inlineBoundaries: [Int] = []
+        var boundaries = CodeRanges.Boundaries()
         var references: [String: String] = [:]
     }
 
@@ -136,30 +105,6 @@ enum MarkdownParser {
         let column: Int
         var blockIndex: Int
         var lastLine: String
-    }
-
-    private struct Fence {
-        let marker: Character
-        let count: Int
-        let indent: Int
-        let info: String
-
-        init?(_ line: String) {
-            indent = indentColumns(of: line)
-            guard indent <= 3 else { return nil }
-            let trimmed = line.drop(while: { $0 == " " })
-            guard let marker = trimmed.first, marker == "`" || marker == "~" else { return nil }
-            self.marker = marker
-            count = trimmed.prefix(while: { $0 == marker }).count
-            guard count >= 3 else { return nil }
-            info = trimmed.dropFirst(count).trimmingCharacters(in: .whitespaces)
-        }
-
-        var canOpen: Bool { marker != "`" || !info.contains("`") }
-
-        func closes(_ opener: Fence) -> Bool {
-            marker == opener.marker && count >= opener.count && info.isEmpty
-        }
     }
 
     private static func scan(_ content: String, lineBreaks: LineBreakMode = .auto) -> Scan {
@@ -196,7 +141,7 @@ enum MarkdownParser {
         }
 
         func separateInline(at line: Int) {
-            result.inlineBoundaries.append(line < offsets.count ? offsets[line] : length)
+            result.boundaries.inlineEdges.append(line < offsets.count ? offsets[line] : length)
         }
 
         func flush() {
@@ -206,10 +151,11 @@ enum MarkdownParser {
             paragraph.removeAll(keepingCapacity: true)
         }
 
-        func continueList(_ text: String) {
+        func continueList(_ text: String, at line: Int) {
             let index = list.count - 1
             let item = list[index]
             if item.blockIndex != result.blocks.count - 1 {
+                separateInline(at: line)
                 result.blocks.append(Block(kind: .paragraph(text: text), listContinuationDepth: index))
                 list[index].blockIndex = result.blocks.count - 1
             } else {
@@ -238,7 +184,7 @@ enum MarkdownParser {
             let props = parseFrontmatter(lines[1..<end])
             if !props.isEmpty { result.blocks.append(Block(kind: .properties(props))) }
             i = end + 1
-            result.syntax.frontmatter = sourceRange(from: 0, to: i)
+            result.boundaries.frontmatter = sourceRange(from: 0, to: i)
         }
 
         while i < lines.count {
@@ -255,15 +201,18 @@ enum MarkdownParser {
                 previousQuoteDepth = depth
             }
             let columns = indentColumns(of: unquoted)
+            let wasInList = !list.isEmpty
             while let parent = list.last, columns < parent.column { list.removeLast() }
+            if wasInList && list.isEmpty { separateInline(at: i) }
             let base = list.last?.column ?? 0
             let relative = dedent(unquoted, by: base)
             let indented = columns - base >= 4
 
-            if let fence = Fence(relative), fence.canOpen {
+            if let fence = CodeRanges.Fence(relative), fence.canOpen {
                 flush()
                 let start = i
                 var code: [String] = []
+                var closing: CodeRanges.FencedBlock.Closing?
                 i += 1
                 while i < lines.count {
                     let next = quotePrefix(lines[i], limit: depth)
@@ -273,13 +222,18 @@ enum MarkdownParser {
                        !next.text.trimmingCharacters(in: .whitespaces).isEmpty { break }
                     let body = dedent(next.text, by: base)
                     i += 1
-                    if Fence(body)?.closes(fence) == true { break }
+                    if let candidate = CodeRanges.Fence(body), candidate.closes(fence) {
+                        closing = .init(range: sourceRange(from: i - 1, to: i), count: candidate.count)
+                        break
+                    }
                     code.append(dedent(body, by: fence.indent))
                 }
                 let language = fence.info.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
                 result.blocks.append(Block(kind: .code(language: language, text: code.joined(separator: "\n")),
                                            quoteDepth: depth))
-                result.syntax.blockCode.append(sourceRange(from: start, to: i))
+                result.boundaries.blocks.append(.init(range: sourceRange(from: start, to: i),
+                    fence: .init(delimiter: fence, opening: sourceRange(from: start, to: start + 1),
+                                 closing: closing)))
                 continue
             }
             if indented && paragraph.isEmpty && (list.isEmpty || listGap) {
@@ -301,7 +255,7 @@ enum MarkdownParser {
                 while code.last == "" { code.removeLast() }
                 result.blocks.append(Block(kind: .code(language: "", text: code.joined(separator: "\n")),
                                            quoteDepth: depth))
-                result.syntax.blockCode.append(sourceRange(from: start, to: i))
+                result.boundaries.blocks.append(.init(range: sourceRange(from: start, to: i)))
                 continue
             }
             if !indented, trimmed.hasPrefix("<!--") {
@@ -319,7 +273,7 @@ enum MarkdownParser {
                 }
                 i += 1
                 let end = offsets[i - 1] + (lines[i - 1] as NSString).length - (suffix as NSString).length
-                result.syntax.ignored.append(NSRange(location: offsets[start], length: end - offsets[start]))
+                result.boundaries.ignored.append(NSRange(location: offsets[start], length: end - offsets[start]))
                 continue
             }
             if !indented, isHTMLBlock(trimmed, inParagraph: !paragraph.isEmpty) {
@@ -344,7 +298,7 @@ enum MarkdownParser {
                 if !text.isEmpty {
                     result.blocks.append(Block(kind: .paragraph(text: InlineMarkdown.literal(text)), quoteDepth: depth))
                 }
-                result.syntax.ignored.append(sourceRange(from: start, to: i))
+                result.boundaries.ignored.append(sourceRange(from: start, to: i))
                 continue
             }
             if depth > 0 {
@@ -354,7 +308,7 @@ enum MarkdownParser {
                 i += 1
                 while i < lines.count {
                     let next = quotePrefix(lines[i])
-                    guard next.depth == depth, Fence(dedent(next.text, by: base))?.canOpen != true,
+                    guard next.depth == depth, CodeRanges.Fence(dedent(next.text, by: base))?.canOpen != true,
                           !next.text.trimmingCharacters(in: .whitespaces).hasPrefix("<!--") else { break }
                     quoteLines.append(next.text); i += 1
                 }
@@ -401,7 +355,7 @@ enum MarkdownParser {
                 let key = referenceKey(sub(trimmed, definition.range(at: 1)))
                 if !key.isEmpty {
                     if result.references[key] == nil { result.references[key] = destination }
-                    result.syntax.ignored.append(sourceRange(from: i, to: i + 1))
+                    result.boundaries.ignored.append(sourceRange(from: i, to: i + 1))
                     i += 1; continue
                 }
             }
@@ -455,7 +409,7 @@ enum MarkdownParser {
                 i += 1; continue
             }
             if !list.isEmpty {
-                continueList(trimmed); i += 1; continue
+                continueList(trimmed, at: i); i += 1; continue
             }
 
             if paragraph.isEmpty { paragraphStart = i }
@@ -529,7 +483,7 @@ enum MarkdownParser {
     private static func isTableRow(_ line: String) -> Bool {
         guard line.contains("|"), indentColumns(of: line) < 4 else { return false }
         let text = line.trimmingCharacters(in: .whitespaces)
-        return Fence(line)?.canOpen != true && !text.hasPrefix(">") && !text.hasPrefix("<")
+        return CodeRanges.Fence(line)?.canOpen != true && !text.hasPrefix(">") && !text.hasPrefix("<")
             && headingRx.firstMatch(in: text, range: full(text)) == nil
             && listRx.firstMatch(in: text, range: full(text)) == nil
     }
@@ -545,13 +499,13 @@ enum MarkdownParser {
 
     private static func splitRow(_ line: String) -> [String] {
         let ns = line as NSString
-        let code = InlineMarkdown.codeSpans(in: ns, range: full(line)).map(\.whole)
+        let code = CodeRanges.codeSpans(in: ns, range: full(line)).map(\.whole)
         var cells: [String] = []
         var start = 0
         var slashes = 0
         for i in 0..<ns.length {
             let character = ns.character(at: i)
-            if character == 124, slashes % 2 == 0, !InlineMarkdown.overlaps(NSRange(location: i, length: 1), code) {
+            if character == 124, slashes % 2 == 0, !CodeRanges.overlaps(NSRange(location: i, length: 1), code) {
                 cells.append(sub(line, NSRange(location: start, length: i - start))
                     .trimmingCharacters(in: .whitespaces))
                 start = i + 1
@@ -626,9 +580,9 @@ enum MarkdownParser {
         func resolve(_ text: String) -> String {
             let matches = referenceRx.matches(in: text, range: full(text))
             guard !matches.isEmpty else { return text }
-            let code = InlineMarkdown.codeSpans(in: text as NSString, range: full(text)).map(\.whole)
+            let code = CodeRanges.codeSpans(in: text as NSString, range: full(text)).map(\.whole)
             let out = NSMutableString(string: text)
-            for match in matches.reversed() where !InlineMarkdown.overlaps(match.range, code) {
+            for match in matches.reversed() where !CodeRanges.overlaps(match.range, code) {
                 let label = sub(text, match.range(at: 1))
                 let reference = sub(text, match.range(at: 2))
                 guard let destination = definitions[referenceKey(reference.isEmpty ? label : reference)] else { continue }

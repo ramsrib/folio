@@ -11,14 +11,14 @@ struct SaveSafetyTests {
         let root: URL
         let store: VaultStore
 
-        init() throws {
+        init(recoveryDirectory: URL? = nil) throws {
             _ = NSApplication.shared
             let temp = FileManager.default.temporaryDirectory
             let path = try #require(temp.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath)
             root = URL(fileURLWithPath: path, isDirectory: true)
                 .appendingPathComponent("folio-save-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-            store = VaultStore(vault: root)
+            store = VaultStore(vault: root, recoveryDirectory: recoveryDirectory)
         }
 
         func file(_ name: String) -> URL { root.appendingPathComponent(name) }
@@ -65,6 +65,34 @@ struct SaveSafetyTests {
         #expect(v.store.savedAt != nil)
     }
 
+    @Test("Typing coalesces outline work while a flush or note switch publishes the current outline")
+    func outlineFollowsDebounceAndSave() async throws {
+        let v = try TempVault()
+        defer { v.cleanup() }
+        let first = try v.write("# Original", to: "First.md")
+        let second = try v.write("# Second", to: "Second.md")
+        v.store.start()
+        v.store.select(first)
+
+        v.edit("# Intermediate")
+        v.edit("# Latest")
+        #expect(v.store.outline.map(\.title) == ["Original"])
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(v.store.outline.map(\.title) == ["Latest"])
+
+        v.edit("# Saved")
+        #expect(v.store.outline.map(\.title) == ["Latest"])
+        #expect(v.store.flushSave())
+        #expect(v.store.outline.map(\.title) == ["Saved"])
+
+        v.edit("# On departure")
+        v.store.select(second)
+        #expect(v.store.outline.map(\.title) == ["Second"])
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(v.store.outline.map(\.title) == ["Second"])
+        #expect(try String(contentsOf: first, encoding: .utf8) == "# On departure")
+    }
+
     @Test("Quitting attempts every window’s pending save even when one fails")
     func flushOpenWindows() throws {
         let locked = try TempVault()
@@ -89,6 +117,65 @@ struct SaveSafetyTests {
         try locked.setWritable(true)
         #expect(coordinator.flushOpenWindows())
         #expect(try String(contentsOf: first, encoding: .utf8) == "unsaved")
+    }
+
+    @Test("Quit offers recovery after a failed save and releases the recovered draft")
+    func quitRecoversAfterFailedSave() throws {
+        let recovery = try TempVault()
+        defer { recovery.cleanup() }
+        let directory = recovery.file("Recovered Notes")
+        let locked = try TempVault(recoveryDirectory: directory)
+        defer { locked.cleanup() }
+        let note = try locked.write("original", to: "Note.md")
+        let coordinator = WindowCoordinator()
+        locked.store.start()
+        coordinator.register(locked.store, claimed: nil)
+        locked.store.select(note)
+        locked.edit("unsaved draft")
+        try locked.setWritable(false)
+
+        var shown = 0
+        let mayQuit = coordinator.prepareToTerminate { alert in
+            shown += 1
+            #expect(alert.informativeText.contains(directory.path))
+            #expect(alert.buttons.map(\.title) == ["OK", "Show in Finder"])
+            return .alertFirstButtonReturn
+        }
+        #expect(mayQuit)
+        #expect(shown == 1)
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        let copy = try #require(files.first)
+        #expect(files.count == 1)
+        #expect(try String(contentsOf: copy, encoding: .utf8) == "unsaved draft")
+        #expect(try String(contentsOf: note, encoding: .utf8) == "original")
+        #expect(locked.store.flushSave())
+        locked.store.closeTab(note)
+        #expect(locked.store.selection == nil)
+    }
+
+    @Test("If recovery also fails, quitting keeps the draft open or lets the user explicitly discard it")
+    func quitCanBeCanceledOrContinuedIfRecoveryFails() throws {
+        let recovery = try TempVault()
+        defer { recovery.cleanup() }
+        let blocked = try recovery.write("A file cannot be a directory", to: "Blocked")
+        let locked = try TempVault(recoveryDirectory: blocked)
+        defer { locked.cleanup() }
+        let note = try locked.write("original", to: "Note.md")
+        let coordinator = WindowCoordinator()
+        locked.store.start()
+        coordinator.register(locked.store, claimed: nil)
+        locked.store.select(note)
+        locked.edit("unsaved draft")
+        try locked.setWritable(false)
+
+        let mayQuit = coordinator.prepareToTerminate { alert in
+            #expect(alert.buttons.map(\.title) == ["Keep Folio Open", "Copy Edits", "Quit Without Saving"])
+            return .alertFirstButtonReturn
+        }
+        #expect(!mayQuit)
+        #expect(locked.store.content == "unsaved draft")
+        #expect(coordinator.prepareToTerminate { _ in .alertThirdButtonReturn })
+        #expect(try String(contentsOf: note, encoding: .utf8) == "original")
     }
 
     @Test("A failed save keeps the edit dirty and retries after permissions are restored")
@@ -213,7 +300,10 @@ struct SaveSafetyTests {
 
     @Test("A failed conflict copy leaves both versions available for a retry")
     func failedConflictCopyCanBeRetried() throws {
-        let v = try TempVault()
+        let recovery = try TempVault()
+        defer { recovery.cleanup() }
+        let blocker = try recovery.write("A file cannot be used as a recovery directory", to: "Blocked")
+        let v = try TempVault(recoveryDirectory: blocker)
         defer { v.cleanup() }
         let note = try v.write("original", to: "Note.md")
         v.store.start()
@@ -265,6 +355,30 @@ struct SaveSafetyTests {
         #expect(!FileManager.default.fileExists(atPath: note.path))
         let copy = try #require(v.conflictCopies().first)
         #expect(try String(contentsOf: copy, encoding: .utf8) == "Folio draft")
+    }
+
+    @Test("A renamed note folder leaves the original untouched and saves the draft to the vault root")
+    func movedParentRecoversToVaultRoot() throws {
+        let v = try TempVault()
+        defer { v.cleanup() }
+        let parent = v.file("sub")
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        let note = try v.write("original", to: "sub/Note.md")
+        let other = try v.write("other", to: "Other.md")
+        v.store.start()
+        v.store.select(note)
+        v.edit("Folio draft")
+        try FileManager.default.moveItem(at: parent, to: v.file("moved"))
+
+        v.store.refresh()
+        #expect(v.store.flushSave())
+        #expect(try String(contentsOf: v.file("moved/Note.md"), encoding: .utf8) == "original")
+        #expect(!FileManager.default.fileExists(atPath: parent.path))
+        v.store.select(other)
+        #expect(v.store.selection == other)
+        let copy = try #require(v.conflictCopies().first)
+        #expect(try String(contentsOf: copy, encoding: .utf8) == "Folio draft")
+        #expect(try v.conflictCopies().count == 1)
     }
 
     @Test("A failed move to Trash leaves the selected tab and text open")

@@ -22,7 +22,10 @@ final class VaultStore: ObservableObject {
     @Published var selection: MarkdownFile.ID?
     @Published var content: String = ""
     @Published private(set) var savedAt: Date?
-    @Published var fileOperationMessage: String?
+    @Published var fileOperationMessage: String? {
+        didSet { if fileOperationMessage == nil { conflictCopyURL = nil } }
+    }
+    private(set) var conflictCopyURL: URL?
     @Published private(set) var noteReadIssue: NoteReadIssue?
     @Published private(set) var outline: [OutlineItem] = []
     @Published private(set) var backlinks: [Backlink] = []
@@ -74,7 +77,7 @@ final class VaultStore: ObservableObject {
     private var loadedURL: URL?
     private var diskContent = ""
     private var diskBytes = Data()   // exact bytes last read or written, including a BOM
-    private var hasUnsavedEdits: Bool {
+    var hasUnsavedEdits: Bool {
         loadedURL != nil && noteReadIssue == nil && !content.utf8.elementsEqual(diskContent.utf8)
     }
     /// The last text read for each note, so one that disappears from disk stays
@@ -87,6 +90,7 @@ final class VaultStore: ObservableObject {
     private var contentCacheOrder: [URL] = []   // read order, oldest first
     private let contentCacheSlack = 8           // entries kept beyond the open tabs
     private var saveTask: Task<Void, Never>?
+    private var outlineTask: Task<Void, Never>?
     #if canImport(UIKit) && !targetEnvironment(macCatalyst)
     private var scopedVaultURL: URL?
     #endif
@@ -127,6 +131,7 @@ final class VaultStore: ObservableObject {
     ///   last open" — the launch case, and what a plain ⌘N gets.
     /// The vault this store was created for, loaded by `start()`.
     private let requestedVault: URL?
+    private let recoveryDirectory: URL?
 
     /// Deliberately cheap. Scanning a vault here would mutate `@Published` state
     /// while SwiftUI is constructing the window's `StateObject`, which re-enters
@@ -134,8 +139,9 @@ final class VaultStore: ObservableObject {
     /// to be built by the `App`, where nothing was watching yet.
     /// - Parameter vault: the vault this window holds. `nil` means "whatever was
     ///   last open" — the launch case, and what a plain ⌘N gets.
-    init(vault: URL? = nil) {
+    init(vault: URL? = nil, recoveryDirectory: URL? = nil) {
         requestedVault = vault
+        self.recoveryDirectory = recoveryDirectory
         FolioDefaults.migrate()
         recentVaults = VaultResolver.recentVaultURLs
     }
@@ -772,12 +778,12 @@ final class VaultStore: ObservableObject {
 
     nonisolated static func indexedTags(in text: String) -> Set<String> {
         let ns = text as NSString
-        let syntax = MarkdownParser.syntaxRanges(in: text)
+        let syntax = CodeRanges(text)
         let excluded = syntax.excluded
         let full = NSRange(location: 0, length: ns.length)
         var tags = Set<String>()
         TagSyntax.regex.enumerateMatches(in: text, range: full) { match, _, _ in
-            guard let match, !InlineMarkdown.overlaps(match.range, excluded) else { return }
+            guard let match, !CodeRanges.overlaps(match.range, excluded) else { return }
             tags.insert(ns.substring(with: match.range(at: 1)))
         }
         if let frontmatter = syntax.frontmatter {
@@ -1202,7 +1208,13 @@ final class VaultStore: ObservableObject {
 
     /// Called by the editor on every edit.
     func contentEdited() {
-        updateOutline()
+        guard loadedURL != nil else { return }
+        outlineTask?.cancel()
+        outlineTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            self?.updateOutline()
+        }
         scheduleSave()
     }
 
@@ -1229,6 +1241,8 @@ final class VaultStore: ObservableObject {
     }
 
     private func updateOutline() {
+        outlineTask?.cancel()
+        outlineTask = nil
         let items = Self.outlineItems(in: content)
         if outline != items { outline = items }
     }
@@ -1266,6 +1280,7 @@ final class VaultStore: ObservableObject {
     @discardableResult
     func flushSave() -> Bool {
         saveTask?.cancel(); saveTask = nil
+        if outlineTask != nil { updateOutline() }
         guard let url = loadedURL, hasUnsavedEdits else { return true }
         do {
             let (bytes, target) = try writeNote(content, to: url, replacing: diskBytes)
@@ -1335,16 +1350,20 @@ final class VaultStore: ObservableObject {
 
     private func preserveConflictingEdit(at url: URL, removed: Bool) -> Bool {
         do {
-            let copy = try writeEditCopy(of: url, in: url.deletingLastPathComponent(), label: "conflict")
-            // Only release the editor buffer once its contents are safely on
-            // disk. If the original was removed, keep it removed.
-            loadedURL = nil
-            content = diskContent
-            savedAt = nil
-            linkCache[url] = nil
-            refresh()
+            let parent = url.deletingLastPathComponent()
+            let copy: URL
+            if let sibling = try? writeEditCopy(of: url, in: parent, label: "conflict") {
+                copy = sibling
+            } else if let root = vaultURL, root.path != parent.path,
+                      let inVault = try? writeEditCopy(of: url, in: root, label: "conflict") {
+                copy = inVault
+            } else {
+                copy = try writeRecoveryCopy(of: url)
+            }
+            releaseRecoveredBuffer(at: url)
             let change = removed ? "was removed" : "changed on disk"
-            fileOperationMessage = "“\(url.lastPathComponent)” \(change). Your edits were saved as “\(copy.lastPathComponent)”."
+            conflictCopyURL = copy
+            fileOperationMessage = "“\(url.lastPathComponent)” \(change). Your edits were saved to \(copy.path)."
             Self.log.notice("save conflict: kept edits in \(copy.path, privacy: .public)")
             beep()
             return true
@@ -1367,20 +1386,41 @@ final class VaultStore: ObservableObject {
         return copy
     }
 
-    #if os(macOS)
     func recoverUnsavedEdits() throws -> URL {
-        guard let url = loadedURL else { throw CocoaError(.fileNoSuchFile) }
+        guard let url = loadedURL, hasUnsavedEdits else { throw CocoaError(.fileNoSuchFile) }
+        let copy = try writeRecoveryCopy(of: url)
+        releaseRecoveredBuffer(at: url)
+        return copy
+    }
+
+    private func writeRecoveryCopy(of url: URL) throws -> URL {
         let fm = FileManager.default
-        let support = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                 appropriateFor: nil, create: true)
-        let directory = support.appendingPathComponent("Folio/Recovered Notes", isDirectory: true)
+        let directory: URL
+        if let recoveryDirectory {
+            directory = recoveryDirectory
+        } else {
+            let support = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                     appropriateFor: nil, create: true)
+            directory = support.appendingPathComponent("Folio/Recovered Notes", isDirectory: true)
+        }
         try fm.createDirectory(at: directory, withIntermediateDirectories: true)
         return try writeEditCopy(of: url, in: directory, label: "recovered")
     }
-    #endif
+
+    private func releaseRecoveredBuffer(at url: URL) {
+        // Only release the editor buffer once its contents are safely on disk.
+        // If the original was removed, keep it removed.
+        saveTask?.cancel(); saveTask = nil
+        loadedURL = nil
+        content = diskContent
+        savedAt = nil
+        linkCache[url] = nil
+        refresh()
+    }
 
     private func reportFileOperation(_ message: String, at url: URL, error: Error) {
         Self.log.error("file operation at \(url.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+        conflictCopyURL = nil
         fileOperationMessage = message
         beep()
     }
@@ -1453,19 +1493,19 @@ final class VaultStore: ObservableObject {
     private var renameTask: Task<Void, Never>?
 
     @discardableResult
-    func rename(_ id: URL, to newName: String) -> Task<Void, Never> {
+    func rename(_ id: URL, to newName: String, afterPlanning: (() -> Void)? = nil) -> Task<Void, Never> {
         let previous = renameTask
         let root = vaultURL
         let task = Task { [weak self] in
             await previous?.value
             guard let self, let root, self.vaultURL == root, !Task.isCancelled else { return }
-            await self.performRename(id, to: newName, root: root)
+            await self.performRename(id, to: newName, root: root, afterPlanning: afterPlanning)
         }
         renameTask = task
         return task
     }
 
-    private func performRename(_ id: URL, to newName: String, root: URL) async {
+    private func performRename(_ id: URL, to newName: String, root: URL, afterPlanning: (() -> Void)?) async {
         // Rename takes a file name. Keeping only the last component prevents a move.
         let trimmed = ((newName.trimmingCharacters(in: .whitespacesAndNewlines))
             as NSString).lastPathComponent
@@ -1476,19 +1516,24 @@ final class VaultStore: ObservableObject {
         guard dest != id else { return }
 
         // Read the pre-rename filesystem so links can still resolve to the old URL.
-        flushSave()
-        guard let version = RewriteVersion(id) else { beep(); return }
+        guard flushSave(), let scannedVersion = RewriteVersion(id) else { beep(); return }
         let urls = files.map(\.url)
         let names = noteByName
-        let rewrites = await Task.detached {
+        var rewrites = await Task.detached {
             Self.planLinkUpdates(from: id, to: dest, files: urls, root: root, noteByName: names)
         }.value
+        afterPlanning?()
         guard vaultURL == root, !Task.isCancelled else { return }
-        guard RewriteVersion(id) == version else { beep(); return }
 
-        // An edit may have landed during the scan. Save it before moving. Each
-        // affected file is checked again before applying its planned rewrite.
-        flushSave()
+        // A save may have replaced the source during the scan. Move its latest
+        // version and plan its own link edits again. The other plans still have
+        // to match the versions read in the background.
+        guard flushSave(), let version = RewriteVersion(id) else { beep(); return }
+        if version != scannedVersion {
+            rewrites.removeAll { $0.url == id }
+            rewrites += Self.planLinkUpdates(from: id, to: dest, files: [id], root: root, noteByName: names)
+            guard RewriteVersion(id) == version else { beep(); return }
+        }
         do {
             try FileManager.default.moveItem(at: id, to: dest)
             let changed = updateLinks(rewrites, from: id, to: dest)
@@ -1624,10 +1669,8 @@ final class VaultStore: ObservableObject {
                                             skipping code: [NSRange],
                                             _ replacement: (String) -> String?) -> [(NSRange, String)] {
         let ns = text as NSString
-        var codeIndex = 0
         return regex.matches(in: text, range: NSRange(location: 0, length: ns.length)).compactMap { match in
-            while codeIndex < code.count, NSMaxRange(code[codeIndex]) <= match.range.location { codeIndex += 1 }
-            if codeIndex < code.count, NSIntersectionRange(code[codeIndex], match.range).length > 0 { return nil }
+            guard !CodeRanges.overlaps(match.range, code) else { return nil }
             let range = match.range(at: 1)
             guard range.location != NSNotFound,
                   let updated = replacement(ns.substring(with: range)) else { return nil }

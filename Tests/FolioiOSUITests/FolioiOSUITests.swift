@@ -28,9 +28,9 @@ final class FolioiOSUITests: XCTestCase {
         try String(contentsOf: vaultDir.appendingPathComponent(relative), encoding: .utf8)
     }
 
-    private func launch(withVault: Bool) -> XCUIApplication {
+    private func launch(withVault: Bool, arguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["--ui-testing"] + (withVault ? ["--vault", vaultDir.path] : [])
+        app.launchArguments = ["--ui-testing"] + (withVault ? ["--vault", vaultDir.path] : []) + arguments
         app.launch()
         return app
     }
@@ -128,6 +128,15 @@ final class FolioiOSUITests: XCTestCase {
                       "the edit reached the file on disk")
         XCTAssertTrue(try read("Projects/Folio.md").hasPrefix("# Folio\n"),
                       "the rest of the note is untouched")
+    }
+
+    func testPlainHTTPImageShowsItsAltTextWithRemoteLoadingEnabled() throws {
+        try write("Images.md", "![Plain HTTP image](http://127.0.0.1:1/image.png)")
+        let app = launch(withVault: true, arguments: ["-folio.load_remote_images", "YES"])
+        let row = el(app, "Images")
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.tap()
+        XCTAssertTrue(el(app, "Plain HTTP image").waitForExistence(timeout: 5))
     }
 
     // MARK: - Tags

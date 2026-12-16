@@ -150,17 +150,18 @@ final class WindowCoordinator {
         if !saved, let store { recoverClosingWindow(store) }
     }
 
-    func flushOpenWindows() -> Bool {
-        var saved = true
-        for store in entries.compactMap(\.store) {
-            if !store.flushSave() { saved = false }
-        }
-        return saved
+    func flushOpenWindows(recover: (VaultStore) -> Bool = { _ in false }) -> Bool {
+        let failed = entries.compactMap(\.store).filter { !$0.flushSave() }
+        return failed.map(recover).allSatisfy { $0 }
     }
 
-    private func recoverClosingWindow(_ store: VaultStore) {
-        // willClose can't veto the close. Give these edits a durable home even
-        // if the vault (for example a disconnected drive) can't take a write.
+    func prepareToTerminate(present: @MainActor (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }) -> Bool {
+        flushOpenWindows { store in recoverClosingWindow(store, quitting: true, present: present) }
+    }
+
+    @discardableResult
+    private func recoverClosingWindow(_ store: VaultStore, quitting: Bool = false,
+                                      present: @MainActor (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }) -> Bool {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Folio couldn’t save the note in its vault."
@@ -169,15 +170,26 @@ final class WindowCoordinator {
             alert.informativeText = "Your edits were recovered to \(copy.path)."
             alert.addButton(withTitle: "OK")
             alert.addButton(withTitle: "Show in Finder")
-            if alert.runModal() == .alertSecondButtonReturn {
+            if present(alert) == .alertSecondButtonReturn {
                 NSWorkspace.shared.activateFileViewerSelecting([copy])
             }
+            return true
         } catch {
             alert.informativeText = "Folio couldn’t write a recovery file. Copy your edits to save them somewhere else."
-            alert.addButton(withTitle: "Copy Edits")
-            alert.runModal()
+            if quitting {
+                alert.addButton(withTitle: "Keep Folio Open")
+                alert.addButton(withTitle: "Copy Edits")
+                alert.addButton(withTitle: "Quit Without Saving")
+                let choice = present(alert)
+                if choice == .alertThirdButtonReturn { return true }
+                guard choice == .alertSecondButtonReturn else { return false }
+            } else {
+                alert.addButton(withTitle: "Copy Edits")
+                _ = present(alert)
+            }
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(store.content, forType: .string)
+            return false
         }
     }
 

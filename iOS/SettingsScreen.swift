@@ -22,6 +22,7 @@ struct SettingsScreen: View {
                     }
                     Stepper("Text size: \(Int(settings.bodyFontSize))",
                             value: $settings.bodyFontSize, in: 12...28, step: 1)
+                    Toggle("Load remote images", isOn: $settings.loadRemoteImages)
                 }
             }
             .navigationTitle("Appearance")

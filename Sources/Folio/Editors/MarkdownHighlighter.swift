@@ -26,64 +26,74 @@ enum MarkdownHighlighter {
     private static let highlight  = rx("==([^=\\n]+)==")
     private static let task       = rx("^(\\s*[-*+]\\s+)(\\[[ xX]\\])(.*)$")
 
-    /// - Parameter theme: fonts/metrics for the user's current body size and
-    ///   reading font, so writing mode matches reading mode.
-    /// - Parameter resolveWikilink: returns true if the target note exists.
     static func apply(to storage: NSTextStorage, theme: Theme, cursorLine: NSRange,
                       resolveWikilink: (String) -> Bool) {
         let text = storage.string
+        apply(to: storage, in: NSRange(location: 0, length: (text as NSString).length),
+              context: CodeRanges(text), theme: theme, cursorLine: cursorLine, resolveWikilink: resolveWikilink)
+    }
+
+    /// The context comes from the same document revision. It retains the active
+    /// fence, frontmatter and multiline spans even when they start before the
+    /// requested range. The range covers whole TextKit paragraphs so paragraph
+    /// style fixing stays within the caller's range.
+    static func apply(to storage: NSTextStorage, in range: NSRange, context: CodeRanges,
+                      theme: Theme, cursorLine: NSRange, resolveWikilink: (String) -> Bool) {
+        guard range.length > 0 else { return }
+        let text = storage.string
         let ns = text as NSString
-        let full = NSRange(location: 0, length: ns.length)
+        assert(ns.paragraphRange(for: range) == range)
+        let writer = AttributeWriter(storage: storage, range: range, cursorLine: cursorLine, bodyColor: theme.text)
 
         storage.beginEditing()
         defer { storage.endEditing() }
 
-        storage.setAttributes(theme.baseAttributes, range: full)
+        storage.setAttributes(theme.baseAttributes, range: range)
 
-        // Frontmatter is YAML, not Markdown: style it as metadata (mono, dimmed,
-        // keys tinted) and — critically — exclude it from every Markdown rule
-        // below. A YAML comment (`# deploy notes`) once rendered as a giant H1.
-        let syntax = MarkdownParser.syntaxRanges(in: text)
-        if let fm = syntax.frontmatter { styleFrontmatter(storage, ns, fm, theme, cursorLine) }
-        let content: NSRange = syntax.frontmatter.map {
-            NSRange(location: NSMaxRange($0), length: ns.length - NSMaxRange($0))
-        } ?? full
-        let excluded = syntax.excluded
-        let blockCode = syntax.blockCode
-        let nonProse = (blockCode + syntax.ignored).sorted { $0.location < $1.location }
+        // YAML has its own styling and is excluded from all Markdown rules.
+        if let frontmatter = context.frontmatter {
+            let metadata = NSIntersectionRange(range, frontmatter)
+            if metadata.length > 0 { styleFrontmatter(writer, ns, metadata, theme) }
+        }
+        let start = max(range.location, context.frontmatter?.upperBound ?? 0)
+        guard start < range.upperBound else { return }
+        let content = NSRange(location: start, length: range.upperBound - start)
+        let matches = matchingLines(in: ns, covering: content)
+        let excluded = context.excluded
+        let blockCode = context.blockRanges
 
         ns.enumerateSubstrings(in: content, options: .byLines) { sub, lineRange, _, _ in
-            guard !InlineMarkdown.overlaps(lineRange, blockCode) else { return }
+            guard !CodeRanges.overlaps(lineRange, blockCode) else { return }
             let line = sub ?? ns.substring(with: lineRange)
             let lineNS = NSRange(location: 0, length: (line as NSString).length)
             let trimmed = line.trimmingCharacters(in: .whitespaces)
 
             if let m = heading.firstMatch(in: line, range: lineNS) {
                 let level = m.range(at: 1).length
-                storage.addAttribute(.font, value: theme.heading(level), range: lineRange)
-                mark(storage, NSRange(location: lineRange.location, length: min(level + 1, lineRange.length)), cursorLine, theme.text)
+                writer.addAttribute(.font, value: theme.heading(level), range: lineRange)
+                writer.mark(NSRange(location: lineRange.location, length: min(level + 1, lineRange.length)))
             } else if let m = task.firstMatch(in: line, range: lineNS) {
                 let g1 = m.range(at: 1), g2 = m.range(at: 2), g3 = m.range(at: 3)
-                mark(storage, NSRange(location: lineRange.location, length: g1.length + g2.length), cursorLine, theme.text)
+                writer.mark(NSRange(location: lineRange.location, length: g1.length + g2.length))
                 let checked = ns.substring(
                     with: NSRange(location: lineRange.location + g2.location + 1, length: 1)).lowercased() == "x"
                 if checked {
-                    storage.addAttribute(.foregroundColor, value: Theme.accent,
+                    writer.addAttribute(.foregroundColor, value: Theme.accent,
                         range: NSRange(location: lineRange.location + g2.location, length: g2.length))
                     if g3.length > 0 {
-                        storage.addAttributes(
+                        writer.addAttributes(
                             [.strikethroughStyle: NSUnderlineStyle.single.rawValue, .foregroundColor: Theme.marker],
                             range: NSRange(location: lineRange.location + g3.location, length: g3.length))
                     }
                 }
             } else if trimmed.hasPrefix(">") {
-                storage.addAttribute(.foregroundColor, value: theme.secondary, range: lineRange)
+                writer.addAttribute(.foregroundColor, value: theme.secondary, range: lineRange)
             } else if let m = unordered.firstMatch(in: line, range: lineNS) {
                 let r = m.range(at: 1)
-                mark(storage, NSRange(location: lineRange.location + r.location, length: r.length), cursorLine, theme.text)
+                writer.mark(NSRange(location: lineRange.location + r.location, length: r.length))
             } else if let m = ordered.firstMatch(in: line, range: lineNS) {
                 let r = m.range(at: 1)
-                storage.addAttribute(.foregroundColor, value: Theme.accent,
+                writer.addAttribute(.foregroundColor, value: Theme.accent,
                     range: NSRange(location: lineRange.location + r.location, length: r.length))
             }
         }
@@ -99,50 +109,59 @@ enum MarkdownHighlighter {
             (highlight, [.backgroundColor: theme.inlineHighlight]),
         ]
         for (regex, attributes) in styles {
-            inline(regex, storage, text, content, excluded, cursorLine, attributes, theme.text)
+            inline(regex, writer, text, matches, excluded, attributes)
         }
-        for span in syntax.inlineCode {
-            storage.addAttributes([.font: theme.mono, .backgroundColor: Theme.codeBg], range: span.body)
-            mark(storage, NSRange(location: span.whole.location, length: span.body.location - span.whole.location),
-                 cursorLine, theme.text)
-            mark(storage, NSRange(location: NSMaxRange(span.body), length: NSMaxRange(span.whole) - NSMaxRange(span.body)),
-                 cursorLine, theme.text)
+        for span in context.inlineCode where NSIntersectionRange(span.whole, range).length > 0 {
+            writer.addAttributes([.font: theme.mono, .backgroundColor: Theme.codeBg], range: span.body)
+            writer.mark(NSRange(location: span.whole.location, length: span.body.location - span.whole.location))
+            writer.mark(NSRange(location: span.body.upperBound, length: span.whole.upperBound - span.body.upperBound))
         }
 
         // Wikilinks: resolved (accent) vs unresolved (red); whole span clickable.
-        wiki.enumerateMatches(in: text, range: content) { m, _, _ in
-            guard let m, !InlineMarkdown.overlaps(m.range, excluded) else { return }
+        wiki.enumerateMatches(in: text, options: .withTransparentBounds, range: matches) { m, _, _ in
+            guard let m, NSIntersectionRange(m.range, range).length > 0,
+                  !CodeRanges.overlaps(m.range, excluded) else { return }
             let whole = m.range, content = m.range(at: 1)
             let link = InlineMarkdown.Wikilink(ns.substring(with: content))
             let resolved = (link.target.isEmpty && link.heading != nil) || resolveWikilink(link.target)
-            storage.addAttribute(.foregroundColor, value: resolved ? Theme.accent : Theme.unresolved, range: content)
-            if let url = link.url { storage.addAttribute(.link, value: url, range: whole) }
-            mark(storage, NSRange(location: whole.location, length: 2), cursorLine, theme.text)              // [[
-            mark(storage, NSRange(location: NSMaxRange(whole) - 2, length: 2), cursorLine, theme.text)       // ]]
+            writer.addAttribute(.foregroundColor, value: resolved ? Theme.accent : Theme.unresolved, range: content)
+            if let url = link.url { writer.addAttribute(.link, value: url, range: whole) }
+            writer.mark(NSRange(location: whole.location, length: 2))              // [[
+            writer.mark(NSRange(location: NSMaxRange(whole) - 2, length: 2))       // ]]
         }
 
         // Markdown links: text styled + clickable, brackets/url dimmed.
-        mdLink.enumerateMatches(in: text, range: content) { m, _, _ in
+        mdLink.enumerateMatches(in: text, options: .withTransparentBounds, range: matches) { m, _, _ in
             guard let m else { return }
             let whole = m.range, label = m.range(at: 1), dest = m.range(at: 2)
             let opening = NSRange(location: whole.location, length: label.location - whole.location)
             let trailing = NSRange(location: NSMaxRange(label), length: NSMaxRange(whole) - NSMaxRange(label))
-            guard !InlineMarkdown.overlaps(whole, nonProse),
-                  !InlineMarkdown.overlaps(opening, excluded),
-                  !InlineMarkdown.overlaps(trailing, excluded) else { return }
-            storage.addAttributes([.foregroundColor: Theme.accent,
+            guard !CodeRanges.overlaps(whole, context.nonProse),
+                  !CodeRanges.overlaps(opening, excluded),
+                  !CodeRanges.overlaps(trailing, excluded) else { return }
+            writer.addAttributes([.foregroundColor: Theme.accent,
                                    .underlineStyle: NSUnderlineStyle.single.rawValue], range: label)
-            if let url = URL(string: ns.substring(with: dest)) { storage.addAttribute(.link, value: url, range: label) }
-            mark(storage, opening, cursorLine, theme.text)
-            mark(storage, trailing, cursorLine, theme.text)
+            if let url = URL(string: ns.substring(with: dest)) { writer.addAttribute(.link, value: url, range: label) }
+            writer.mark(opening)
+            writer.mark(trailing)
         }
 
-        tag.enumerateMatches(in: text, range: content) { m, _, _ in
-            guard let m, !InlineMarkdown.overlaps(m.range, excluded) else { return }
-            storage.addAttribute(.foregroundColor, value: Theme.accent, range: m.range)
+        tag.enumerateMatches(in: text, options: .withTransparentBounds, range: matches) { m, _, _ in
+            guard let m, !CodeRanges.overlaps(m.range, excluded) else { return }
+            writer.addAttribute(.foregroundColor, value: Theme.accent, range: m.range)
         }
 
-        for r in blockCode { storage.addAttributes([.font: theme.mono, .backgroundColor: Theme.codeBg], range: r) }
+        for r in blockCode { writer.addAttributes([.font: theme.mono, .backgroundColor: Theme.codeBg], range: r) }
+    }
+
+    /// The inline patterns stop at LF. A TextKit paragraph may end earlier,
+    /// for example at a lone CR, so include the rest of that Markdown line.
+    static func matchingLines(in text: NSString, covering range: NSRange) -> NSRange {
+        var start = range.location
+        while start > 0, text.character(at: start - 1) != 10 { start -= 1 }
+        var end = range.upperBound
+        while end < text.length, end == 0 || text.character(at: end - 1) != 10 { end += 1 }
+        return NSRange(location: start, length: end - start)
     }
 
     // MARK: Frontmatter
@@ -152,48 +171,62 @@ enum MarkdownHighlighter {
 
     /// Metadata styling: mono + dimmed base, keys tinted, YAML comments dimmest,
     /// and the `---` fences on the marker/reveal treatment like other syntax.
-    private static func styleFrontmatter(_ storage: NSTextStorage, _ ns: NSString,
-                                         _ fm: NSRange, _ theme: Theme, _ cursorLine: NSRange) {
-        storage.addAttributes([.font: theme.mono, .foregroundColor: theme.secondary], range: fm)
+    private static func styleFrontmatter(_ writer: AttributeWriter, _ ns: NSString, _ fm: NSRange, _ theme: Theme) {
+        writer.addAttributes([.font: theme.mono, .foregroundColor: theme.secondary], range: fm)
         ns.enumerateSubstrings(in: fm, options: .byLines) { sub, lineRange, _, _ in
             let line = sub ?? ns.substring(with: lineRange)
             let lineNS = NSRange(location: 0, length: (line as NSString).length)
             if line.trimmingCharacters(in: .whitespaces) == "---" {
-                mark(storage, lineRange, cursorLine, theme.text)   // fences dim, reveal on cursor
+                writer.mark(lineRange)   // fences dim, reveal on cursor
                 return
             }
             if let m = yamlKey.firstMatch(in: line, range: lineNS) {
-                storage.addAttribute(.foregroundColor, value: Theme.accent,
+                writer.addAttribute(.foregroundColor, value: Theme.accent,
                     range: NSRange(location: lineRange.location + m.range.location, length: m.range.length))
             }
             if let m = yamlCommentRx.firstMatch(in: line, range: lineNS) {
-                storage.addAttribute(.foregroundColor, value: Theme.yamlComment,
+                writer.addAttribute(.foregroundColor, value: Theme.yamlComment,
                     range: NSRange(location: lineRange.location + m.range.location, length: m.range.length))
             }
         }
     }
 
-    private static func inline(_ regex: NSRegularExpression, _ storage: NSTextStorage,
-                               _ text: String, _ full: NSRange, _ excluded: [NSRange], _ cursorLine: NSRange,
-                               _ attrs: [NSAttributedString.Key: Any], _ bodyColor: NSColor) {
-        regex.enumerateMatches(in: text, range: full) { m, _, _ in
-            guard let m, !InlineMarkdown.overlaps(m.range, excluded) else { return }
+    private static func inline(_ regex: NSRegularExpression, _ writer: AttributeWriter,
+                               _ text: String, _ range: NSRange, _ excluded: [NSRange],
+                               _ attrs: [NSAttributedString.Key: Any]) {
+        regex.enumerateMatches(in: text, options: .withTransparentBounds, range: range) { m, _, _ in
+            guard let m, !CodeRanges.overlaps(m.range, excluded) else { return }
             let whole = m.range
             let content = m.numberOfRanges > 1 ? m.range(at: 1) : whole
             guard content.location != NSNotFound else { return }
-            storage.addAttributes(attrs, range: content)
+            writer.addAttributes(attrs, range: content)
             let leading = NSRange(location: whole.location, length: content.location - whole.location)
             let tStart = content.location + content.length
             let trailing = NSRange(location: tStart, length: whole.location + whole.length - tStart)
-            if leading.length > 0 { mark(storage, leading, cursorLine, bodyColor) }
-            if trailing.length > 0 { mark(storage, trailing, cursorLine, bodyColor) }
+            if leading.length > 0 { writer.mark(leading) }
+            if trailing.length > 0 { writer.mark(trailing) }
         }
     }
 
-    private static func mark(_ storage: NSTextStorage, _ range: NSRange, _ cursorLine: NSRange,
-                             _ bodyColor: NSColor) {
-        let revealed = NSIntersectionRange(range, cursorLine).length > 0
-            || NSLocationInRange(range.location, cursorLine)
-        storage.addAttribute(.foregroundColor, value: revealed ? bodyColor : Theme.marker, range: range)
+    private struct AttributeWriter {
+        let storage: NSTextStorage
+        let range: NSRange
+        let cursorLine: NSRange
+        let bodyColor: NSColor
+
+        func addAttribute(_ key: NSAttributedString.Key, value: Any, range: NSRange) {
+            addAttributes([key: value], range: range)
+        }
+
+        func addAttributes(_ attributes: [NSAttributedString.Key: Any], range: NSRange) {
+            let clipped = NSIntersectionRange(range, self.range)
+            if clipped.length > 0 { storage.addAttributes(attributes, range: clipped) }
+        }
+
+        func mark(_ range: NSRange) {
+            let revealed = NSIntersectionRange(range, cursorLine).length > 0
+                || NSLocationInRange(range.location, cursorLine)
+            addAttribute(.foregroundColor, value: revealed ? bodyColor : Theme.marker, range: range)
+        }
     }
 }
