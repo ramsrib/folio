@@ -38,4 +38,30 @@ struct VaultWatcherTests {
         store.drainWatcherEvents([event(".git", kFSEventStreamEventFlagMustScanSubDirs)])
         #expect(store.revision == revision + 2)
     }
+
+    @Test("A write by another process reaches the store through real FSEvents")
+    func externalWriteArrives() async throws {
+        let fixture = try VaultFixture(["Visible.md": "note"])
+        defer { fixture.remove() }
+        let store = fixture.store
+        #expect(store.files.map(\.relativePath) == ["Visible.md"])
+
+        // A child process, because the watcher ignores this process's own writes:
+        // that is the path an agent, git or a sync client takes.
+        let writer = Process()
+        writer.executableURL = URL(fileURLWithPath: "/bin/sh")
+        writer.arguments = ["-c", "printf 'from outside' > \"$1\"", "sh",
+                            fixture.root.appendingPathComponent("New.md").path]
+        try writer.run()
+        writer.waitUntilExit()
+        #expect(writer.terminationStatus == 0)
+
+        // FSEvents latency, the utility-queue hop and the 400 ms debounce come to
+        // about a second; allow a generous margin before calling it lost.
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !store.files.contains(where: { $0.relativePath == "New.md" }), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(store.files.map(\.relativePath) == ["New.md", "Visible.md"])
+    }
 }
