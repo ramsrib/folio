@@ -8,9 +8,13 @@
 # The sha256 is of the dmg GitHub serves at the cask's own url, the file brew
 # downloads and verifies, not of a local copy. scripts/release.sh runs this as
 # its last step; run it by hand to finish a release that stopped short.
+# It also sets `depends_on macos:` to the release's own LSMinimumSystemVersion
+# (read from scripts/package-app.sh at the release tag), so the cask can never
+# offer a build to a macOS it doesn't run on, or turn away one it does.
 # TAP: the ramsrib/homebrew-tap checkout (default ~/Projects/active/homebrew-tap).
 set -euo pipefail
 CDPATH=
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 CASK="folio"
 TAP="${TAP:-$HOME/Projects/active/homebrew-tap}"
@@ -32,8 +36,18 @@ V="${VERSION#v}"
   || { echo "error: $TAP has uncommitted changes" >&2; exit 1; }
 git -C "$TAP" pull --quiet --ff-only
 
-if [[ "$(current)" == "$V" ]]; then
-  echo "==> cask $CASK already at $V"
+# The minimum macOS of the code at this tag, as Homebrew's symbol (27 → golden_gate).
+MIN_MACOS="$(git -C "$REPO_ROOT" show "$VERSION:scripts/package-app.sh" \
+  | sed -nE 's#.*<key>LSMinimumSystemVersion</key><string>([0-9]+)(\.[0-9]+)*</string>.*#\1#p')"
+[[ "$MIN_MACOS" =~ ^[0-9]+$ ]] \
+  || { echo "error: no LSMinimumSystemVersion in scripts/package-app.sh at $VERSION" >&2; exit 1; }
+MACOS_SYMBOL="$(brew ruby -e 'puts MacOSVersion::SYMBOLS.key(ARGV.fetch(0))' "$MIN_MACOS" 2>/dev/null | tail -1)"
+[[ "$MACOS_SYMBOL" =~ ^[a-z_]+$ ]] \
+  || { echo "error: Homebrew has no symbol for macOS $MIN_MACOS (brew update?)" >&2; exit 1; }
+current_macos() { sed -nE 's/^  depends_on macos: :(.*)$/\1/p' "$FILE"; }
+
+if [[ "$(current)" == "$V" && "$(current_macos)" == "$MACOS_SYMBOL" ]]; then
+  echo "==> cask $CASK already at $V (macOS $MACOS_SYMBOL)"
   exit 0
 fi
 
@@ -52,6 +66,7 @@ SHA="$(gh release download "$TAG" -R "$REPO" -p "$ASSET" -O - | shasum -a 256 | 
 sed -i '' -E \
   -e "s/^  version \".*\"$/  version \"$V\"/" \
   -e "s/^  sha256 \".*\"$/  sha256 \"$SHA\"/" \
+  -e "s/^  depends_on macos: :.*$/  depends_on macos: :$MACOS_SYMBOL/" \
   "$FILE"
 (
   cd "$TAP"
@@ -60,4 +75,4 @@ sed -i '' -E \
   git commit --quiet -m "$CASK: bump cask to $V"
   git push --quiet
 )
-echo "==> cask $CASK → $V (sha256 $SHA), pushed"
+echo "==> cask $CASK → $V (macOS $MACOS_SYMBOL+, sha256 $SHA), pushed"
