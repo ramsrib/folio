@@ -278,6 +278,33 @@ wrap artifact or deliberate: wrapped runs have non-final lines that are all
 full *and* continuations that mostly start lowercase. Length alone cannot
 separate "Overall: 4/10 / Recording: …" from wrapped prose; the capital can.
 
+## Concurrency: Swift 6, main actor by default in practice
+
+Both targets build in Swift 6 language mode with `NonisolatedNonsendingByDefault`
+(identical in `Package.swift` and `project.yml`), so data races are compile
+errors. UI types and their AppKit callbacks are `@MainActor` explicitly; work
+that must leave the main thread says so with `@concurrent` (content search,
+image decode and download) or runs on a snapshot off the actor (rename's link
+scan). Under `NonisolatedNonsendingByDefault` a plain `nonisolated async`
+function runs on its *caller's* actor, so background work needs `@concurrent`;
+leaving it off silently moves the work onto the main thread.
+
+FSEvents batches are decoded on a utility queue and handed to the main-actor
+store, which still debounces and still applies `IgnoreSelf` to Folio's own
+writes.
+
+The escape hatches that remain are each commented where they sit, and each
+rests on a fact the compiler can't see:
+- TextKit attachment view providers and the reader's layout-manager delegate
+  are called synchronously by a main-actor text view with `layoutQueue == nil`,
+  hence `MainActor.assumeIsolated` and `@preconcurrency` on those conformances
+  (the editor's text-storage delegate likewise).
+- The keyboard scroller's timer is scheduled on `RunLoop.main` and never fired
+  manually.
+
+Don't add another without the same kind of reason: a wrong `assumeIsolated`
+crashes in production, which is worse than the warning it silenced.
+
 ## SwiftUI/AppKit traps we paid for (don't re-learn these)
 
 1. **Never put `.onTapGesture(count: 2)` over a single-click target.** The

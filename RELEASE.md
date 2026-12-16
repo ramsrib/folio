@@ -21,7 +21,8 @@ ramsrib/folio` does the same (`-f bump=minor`, `-f version=v1.2.3`,
 
 The preflight runs `swift test` and stops on a failure, so a red suite never
 reaches notarization (`SKIP_TESTS=1 make release-local` overrides it, from a
-Mac). **Run `make ios-test` by hand when the iOS app changed:** the release
+Mac). **Run `make ios-test` by hand when the iOS app changed** (it needs an
+iOS 27 simulator runtime: `xcodebuild -downloadPlatform iOS`): the release
 leaves it out, since it needs a booted simulator and a generated Xcode project,
 and a simulator that won't boot shouldn't block a macOS release.
 
@@ -51,7 +52,8 @@ and a simulator that won't boot shouldn't block a macOS release.
 6. **Publish.** Tags, pushes the tag, and creates the GitHub release with both
    artifacts and `--generate-notes`.
 7. **Cask.** `scripts/bump-cask.sh` sets `Casks/folio.rb` in the tap to the
-   new version and the sha256 of the dmg GitHub serves (what brew downloads
+   new version, the release's minimum macOS (`depends_on macos:`, read from
+   `LSMinimumSystemVersion` at the tag) and the sha256 of the dmg GitHub serves (what brew downloads
    and verifies), then commits `folio: bump cask to X.Y.Z` and pushes.
 
 **A run that fails partway.** Before step 6 nothing is published: fix it and

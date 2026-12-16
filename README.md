@@ -226,7 +226,8 @@ driven through the screen) on the simulator.
 
 ## Build & run
 
-Requires **macOS 26+** and a Swift **6.2+** toolchain (Xcode 26). The macOS app is a plain SwiftPM
+Requires **macOS 27+** and a Swift **6.4+** toolchain (Xcode 27). The code builds in Swift 6 language
+mode, so the compiler checks it for data races. The macOS app is a plain SwiftPM
 executable — no Xcode project, no signing ceremony.
 
 ```bash
@@ -259,7 +260,8 @@ make ios-test              # unit tests (hosted in the app) + UI tests, on the s
 open FolioiOS.xcodeproj    # or drive it from Xcode; the project is gitignored and regenerated
 ```
 
-Both targets default to an **iPhone 17 Pro** simulator; pass `SIM="iPad Pro 13-inch (M4)"` for another.
+Both targets default to an **iPhone 18 Pro** simulator on iOS 27; pass `SIM="iPhone 18 Pro Max"` (any
+iOS 27 device) for another.
 Xcode needs the iOS platform matching its SDK installed (`xcodebuild -downloadPlatform iOS`) — older
 runtimes alone don't count. Code signing is disabled in `project.yml`, so running on a physical
 device means setting your own team and identity first.
@@ -304,7 +306,7 @@ Stated plainly, because the alternative is you finding out later:
 - **Remote images are fetched by default** (`![](https://…)`), which discloses your IP to that host.
   Turn off **Load remote images** in ⌘, to stop it. Only `https` is fetched, redirects must stay on
   `https`, and downloads are capped at 16 MB.
-- macOS 26 / iOS 26 only. UTF-8 Markdown only: a file in another encoding opens with a read-only
+- macOS 27 / iOS 27 only. UTF-8 Markdown only: a file in another encoding opens with a read-only
   message saying so, never transcoded.
 
 ## Why files-on-disk (not a database)
