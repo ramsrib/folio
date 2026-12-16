@@ -1,6 +1,11 @@
 // swift-tools-version: 6.4
 import PackageDescription
 
+let swiftSettings: [SwiftSetting] = [
+    .swiftLanguageMode(.v6),
+    .enableUpcomingFeature("NonisolatedNonsendingByDefault"),
+]
+
 let package = Package(
     name: "Folio",
     platforms: [.macOS(.v27)],
@@ -8,15 +13,13 @@ let package = Package(
         .executableTarget(
             name: "Folio",
             path: "Sources/Folio",
-            // Relaxed concurrency for the MVP; tighten to .v6 once the
-            // file/index/editor boundaries settle.
-            swiftSettings: [.swiftLanguageMode(.v5)]
+            swiftSettings: swiftSettings
         ),
         .testTarget(
             name: "FolioTests",
             dependencies: ["Folio"],
             path: "Tests/FolioTests",
-            swiftSettings: [.swiftLanguageMode(.v5)]
+            swiftSettings: swiftSettings
         )
     ]
 )

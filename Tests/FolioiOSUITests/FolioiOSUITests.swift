@@ -28,6 +28,7 @@ final class FolioiOSUITests: XCTestCase {
         try String(contentsOf: vaultDir.appendingPathComponent(relative), encoding: .utf8)
     }
 
+    @MainActor
     private func launch(withVault: Bool, arguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing"] + (withVault ? ["--vault", vaultDir.path] : []) + arguments
@@ -43,6 +44,7 @@ final class FolioiOSUITests: XCTestCase {
 
     // MARK: - Empty state
 
+    @MainActor
     func testLaunchesToEmptyStateAndOpensAppearance() {
         let app = launch(withVault: false)
         XCTAssertTrue(el(app, "No vault open").waitForExistence(timeout: 5))
@@ -57,6 +59,7 @@ final class FolioiOSUITests: XCTestCase {
 
     // MARK: - Browsing
 
+    @MainActor
     func testVaultBrowserShowsTreeAndExpandsFolders() throws {
         try sampleVault()
         let app = launch(withVault: true)
@@ -76,6 +79,7 @@ final class FolioiOSUITests: XCTestCase {
         XCTAssertTrue(waitForDisappearance(el(app, "Folio")))
     }
 
+    @MainActor
     func testSearchFiltersByNoteName() throws {
         try sampleVault()
         let app = launch(withVault: true)
@@ -93,6 +97,7 @@ final class FolioiOSUITests: XCTestCase {
 
     // MARK: - Reading and editing
 
+    @MainActor
     func testOpenNoteRendersReadingModeThenEditsSaveToDisk() throws {
         try sampleVault()
         let app = launch(withVault: true)
@@ -130,6 +135,7 @@ final class FolioiOSUITests: XCTestCase {
                       "the rest of the note is untouched")
     }
 
+    @MainActor
     func testPlainHTTPImageShowsItsAltTextWithRemoteLoadingEnabled() throws {
         try write("Images.md", "![Plain HTTP image](http://127.0.0.1:1/image.png)")
         let app = launch(withVault: true, arguments: ["-folio.load_remote_images", "YES"])
@@ -141,6 +147,7 @@ final class FolioiOSUITests: XCTestCase {
 
     // MARK: - Tags
 
+    @MainActor
     func testTagBrowserOpensNote() throws {
         try sampleVault()
         let app = launch(withVault: true)
@@ -170,6 +177,7 @@ final class FolioiOSUITests: XCTestCase {
     /// Any on-screen element whose label is `label` (or starts with it as one of
     /// several joined parts, e.g. "#intro, 1"). SwiftUI collapses a row's images
     /// and texts into the enclosing button, so the element type isn't predictable.
+    @MainActor
     private func el(_ app: XCUIApplication, _ label: String) -> XCUIElement {
         app.descendants(matching: .any)
             .matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", label, label + ","))
@@ -177,10 +185,12 @@ final class FolioiOSUITests: XCTestCase {
     }
 
     /// A rendered block of the reading view containing `text`.
+    @MainActor
     private func text(_ app: XCUIApplication, containing text: String) -> XCUIElement {
         app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
     }
 
+    @MainActor
     private func waitForDisappearance(_ element: XCUIElement, timeout: TimeInterval = 3) -> Bool {
         let gone = NSPredicate(format: "exists == false")
         let exp = XCTNSPredicateExpectation(predicate: gone, object: element)
