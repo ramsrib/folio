@@ -464,4 +464,30 @@ struct SaveSafetyTests {
         #expect(!v.store.isSelectionReadOnly)
         #expect(v.store.content == "now UTF-8")
     }
+
+    @Test("Backgrounding with a failed save leaves one recovery copy and keeps the draft open")
+    func backgroundFlushPreserves() throws {
+        let recovery = try TempVault()
+        defer { recovery.cleanup() }
+        let directory = recovery.file("Recovered Notes")
+        let v = try TempVault(recoveryDirectory: directory)
+        defer { v.cleanup() }
+        let note = try v.write("original", to: "Note.md")
+        v.store.start()
+        v.store.select(note)
+        v.edit("unsaved draft")
+        try v.setWritable(false)
+
+        #expect(!v.store.flushSaveOrPreserve())
+        #expect(!v.store.flushSaveOrPreserve())   // inactive → background: still one copy
+        let copies = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        #expect(copies.count == 1)
+        #expect(try String(contentsOf: #require(copies.first), encoding: .utf8) == "unsaved draft")
+        #expect(v.store.content == "unsaved draft")
+        #expect(v.store.hasUnsavedEdits)
+
+        try v.setWritable(true)
+        #expect(v.store.flushSaveOrPreserve())
+        #expect(try String(contentsOf: note, encoding: .utf8) == "unsaved draft")
+    }
 }

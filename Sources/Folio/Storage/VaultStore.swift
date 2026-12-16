@@ -77,6 +77,7 @@ final class VaultStore: ObservableObject {
     private var loadedURL: URL?
     private var diskContent = ""
     private var diskBytes = Data()   // exact bytes last read or written, including a BOM
+    private var preservedText: String?   // text last written by flushSaveOrPreserve
     var hasUnsavedEdits: Bool {
         loadedURL != nil && noteReadIssue == nil && !content.utf8.elementsEqual(diskContent.utf8)
     }
@@ -1385,6 +1386,18 @@ final class VaultStore: ObservableObject {
             .appendingPathExtension(url.pathExtension)
         try Self.noteBytes(content, preservingBOMFrom: diskBytes).write(to: copy, options: .atomic)
         return copy
+    }
+
+    /// For the moment the app may be suspended and killed (iOS backgrounding):
+    /// flush, and if that fails, put a recovery copy on disk while keeping the
+    /// buffer open and dirty so the next save can still retry. One copy per
+    /// distinct text, so repeated inactive/background transitions don't pile up.
+    @discardableResult
+    func flushSaveOrPreserve() -> Bool {
+        if flushSave() { return true }
+        guard let url = loadedURL, hasUnsavedEdits, preservedText != content else { return false }
+        if (try? writeRecoveryCopy(of: url)) != nil { preservedText = content }
+        return false
     }
 
     func recoverUnsavedEdits() throws -> URL {

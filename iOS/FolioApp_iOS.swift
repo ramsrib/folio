@@ -21,7 +21,10 @@ struct FolioApp: App {
                 // empty state every time and the saved bookmark is never read.
                 .task { vault.start() }
                 .onChange(of: scenePhase) {
-                    if scenePhase == .inactive || scenePhase == .background { vault.flushSave() }
+                    // Backgrounded, iOS may kill the app without another chance:
+                    // a save that fails then must still leave the edit on disk.
+                    if scenePhase == .background { vault.flushSaveOrPreserve() }
+                    else if scenePhase == .inactive { vault.flushSave() }
                 }
         }
     }
