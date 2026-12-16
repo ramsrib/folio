@@ -448,11 +448,7 @@ private struct NoteImageRow: View {
 
     var body: some View {
         Group {
-            if allowsRemote, let url = URL(string: reference.path), url.scheme?.lowercased() == "http" {
-                AsyncImage(url: url) { $0.resizable().scaledToFit() } placeholder: { ProgressView() }
-                    .frame(maxWidth: min(reference.width ?? 680, 680), maxHeight: 480, alignment: .leading)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            } else if let image, reference.remoteURL == nil || allowsRemote {
+            if let image, reference.remoteURL == nil || allowsRemote {
                 Image(decorative: image, scale: 1)
                     .resizable().scaledToFit()
                     .frame(maxWidth: min(reference.width ?? 680, 680), maxHeight: 480, alignment: .leading)
