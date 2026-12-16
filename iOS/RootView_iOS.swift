@@ -11,6 +11,7 @@ struct RootView_iOS: View {
     @State private var showOpen = false
     @State private var showTags = false
     @State private var showSettings = false
+    @State private var recoveryToShare: URL?
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -48,10 +49,28 @@ struct RootView_iOS: View {
             TagsScreen { file in showTags = false; path.append(file) }
         }
         .sheet(isPresented: $showSettings) { SettingsScreen() }
+        .sheet(isPresented: Binding(
+            get: { recoveryToShare != nil },
+            set: { if !$0 { recoveryToShare = nil } }
+        )) {
+            if let recoveryToShare {
+                ShareLink(item: recoveryToShare) { Label("Share Recovery Copy", systemImage: "square.and.arrow.up") }
+                    .padding()
+                    .presentationDetents([.medium])
+            }
+        }
         .alert("Folio", isPresented: Binding(
             get: { vault.fileOperationMessage != nil },
             set: { if !$0 { vault.fileOperationMessage = nil } }
         )) {
+            if let copy = vault.conflictCopyURL {
+                Button("Share Recovery Copy") { recoveryToShare = copy }
+            } else if vault.hasUnsavedEdits {
+                Button("Recover Edits") {
+                    do { recoveryToShare = try vault.recoverUnsavedEdits() }
+                    catch { vault.fileOperationMessage = "Folio couldn’t save a recovery copy. Your edits are still open." }
+                }
+            }
             Button("OK", role: .cancel) {}
         } message: {
             Text(vault.fileOperationMessage ?? "")

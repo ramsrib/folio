@@ -22,7 +22,10 @@ final class VaultStore: ObservableObject {
     @Published var selection: MarkdownFile.ID?
     @Published var content: String = ""
     @Published private(set) var savedAt: Date?
-    @Published var fileOperationMessage: String?
+    @Published var fileOperationMessage: String? {
+        didSet { if fileOperationMessage == nil { conflictCopyURL = nil } }
+    }
+    private(set) var conflictCopyURL: URL?
     @Published private(set) var noteReadIssue: NoteReadIssue?
     @Published private(set) var outline: [OutlineItem] = []
     @Published private(set) var backlinks: [Backlink] = []
@@ -74,7 +77,7 @@ final class VaultStore: ObservableObject {
     private var loadedURL: URL?
     private var diskContent = ""
     private var diskBytes = Data()   // exact bytes last read or written, including a BOM
-    private var hasUnsavedEdits: Bool {
+    var hasUnsavedEdits: Bool {
         loadedURL != nil && noteReadIssue == nil && !content.utf8.elementsEqual(diskContent.utf8)
     }
     /// The last text read for each note, so one that disappears from disk stays
@@ -128,6 +131,7 @@ final class VaultStore: ObservableObject {
     ///   last open" — the launch case, and what a plain ⌘N gets.
     /// The vault this store was created for, loaded by `start()`.
     private let requestedVault: URL?
+    private let recoveryDirectory: URL?
 
     /// Deliberately cheap. Scanning a vault here would mutate `@Published` state
     /// while SwiftUI is constructing the window's `StateObject`, which re-enters
@@ -135,8 +139,9 @@ final class VaultStore: ObservableObject {
     /// to be built by the `App`, where nothing was watching yet.
     /// - Parameter vault: the vault this window holds. `nil` means "whatever was
     ///   last open" — the launch case, and what a plain ⌘N gets.
-    init(vault: URL? = nil) {
+    init(vault: URL? = nil, recoveryDirectory: URL? = nil) {
         requestedVault = vault
+        self.recoveryDirectory = recoveryDirectory
         FolioDefaults.migrate()
         recentVaults = VaultResolver.recentVaultURLs
     }
@@ -1345,16 +1350,20 @@ final class VaultStore: ObservableObject {
 
     private func preserveConflictingEdit(at url: URL, removed: Bool) -> Bool {
         do {
-            let copy = try writeEditCopy(of: url, in: url.deletingLastPathComponent(), label: "conflict")
-            // Only release the editor buffer once its contents are safely on
-            // disk. If the original was removed, keep it removed.
-            loadedURL = nil
-            content = diskContent
-            savedAt = nil
-            linkCache[url] = nil
-            refresh()
+            let parent = url.deletingLastPathComponent()
+            let copy: URL
+            if let sibling = try? writeEditCopy(of: url, in: parent, label: "conflict") {
+                copy = sibling
+            } else if let root = vaultURL, root.path != parent.path,
+                      let inVault = try? writeEditCopy(of: url, in: root, label: "conflict") {
+                copy = inVault
+            } else {
+                copy = try writeRecoveryCopy(of: url)
+            }
+            releaseRecoveredBuffer(at: url)
             let change = removed ? "was removed" : "changed on disk"
-            fileOperationMessage = "“\(url.lastPathComponent)” \(change). Your edits were saved as “\(copy.lastPathComponent)”."
+            conflictCopyURL = copy
+            fileOperationMessage = "“\(url.lastPathComponent)” \(change). Your edits were saved to \(copy.path)."
             Self.log.notice("save conflict: kept edits in \(copy.path, privacy: .public)")
             beep()
             return true
@@ -1377,20 +1386,41 @@ final class VaultStore: ObservableObject {
         return copy
     }
 
-    #if os(macOS)
     func recoverUnsavedEdits() throws -> URL {
-        guard let url = loadedURL else { throw CocoaError(.fileNoSuchFile) }
+        guard let url = loadedURL, hasUnsavedEdits else { throw CocoaError(.fileNoSuchFile) }
+        let copy = try writeRecoveryCopy(of: url)
+        releaseRecoveredBuffer(at: url)
+        return copy
+    }
+
+    private func writeRecoveryCopy(of url: URL) throws -> URL {
         let fm = FileManager.default
-        let support = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                 appropriateFor: nil, create: true)
-        let directory = support.appendingPathComponent("Folio/Recovered Notes", isDirectory: true)
+        let directory: URL
+        if let recoveryDirectory {
+            directory = recoveryDirectory
+        } else {
+            let support = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                     appropriateFor: nil, create: true)
+            directory = support.appendingPathComponent("Folio/Recovered Notes", isDirectory: true)
+        }
         try fm.createDirectory(at: directory, withIntermediateDirectories: true)
         return try writeEditCopy(of: url, in: directory, label: "recovered")
     }
-    #endif
+
+    private func releaseRecoveredBuffer(at url: URL) {
+        // Only release the editor buffer once its contents are safely on disk.
+        // If the original was removed, keep it removed.
+        saveTask?.cancel(); saveTask = nil
+        loadedURL = nil
+        content = diskContent
+        savedAt = nil
+        linkCache[url] = nil
+        refresh()
+    }
 
     private func reportFileOperation(_ message: String, at url: URL, error: Error) {
         Self.log.error("file operation at \(url.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+        conflictCopyURL = nil
         fileOperationMessage = message
         beep()
     }
