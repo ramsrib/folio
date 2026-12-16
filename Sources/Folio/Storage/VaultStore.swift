@@ -1463,19 +1463,19 @@ final class VaultStore: ObservableObject {
     private var renameTask: Task<Void, Never>?
 
     @discardableResult
-    func rename(_ id: URL, to newName: String) -> Task<Void, Never> {
+    func rename(_ id: URL, to newName: String, afterPlanning: (() -> Void)? = nil) -> Task<Void, Never> {
         let previous = renameTask
         let root = vaultURL
         let task = Task { [weak self] in
             await previous?.value
             guard let self, let root, self.vaultURL == root, !Task.isCancelled else { return }
-            await self.performRename(id, to: newName, root: root)
+            await self.performRename(id, to: newName, root: root, afterPlanning: afterPlanning)
         }
         renameTask = task
         return task
     }
 
-    private func performRename(_ id: URL, to newName: String, root: URL) async {
+    private func performRename(_ id: URL, to newName: String, root: URL, afterPlanning: (() -> Void)?) async {
         // Rename takes a file name. Keeping only the last component prevents a move.
         let trimmed = ((newName.trimmingCharacters(in: .whitespacesAndNewlines))
             as NSString).lastPathComponent
@@ -1486,19 +1486,24 @@ final class VaultStore: ObservableObject {
         guard dest != id else { return }
 
         // Read the pre-rename filesystem so links can still resolve to the old URL.
-        flushSave()
-        guard let version = RewriteVersion(id) else { beep(); return }
+        guard flushSave(), let scannedVersion = RewriteVersion(id) else { beep(); return }
         let urls = files.map(\.url)
         let names = noteByName
-        let rewrites = await Task.detached {
+        var rewrites = await Task.detached {
             Self.planLinkUpdates(from: id, to: dest, files: urls, root: root, noteByName: names)
         }.value
+        afterPlanning?()
         guard vaultURL == root, !Task.isCancelled else { return }
-        guard RewriteVersion(id) == version else { beep(); return }
 
-        // An edit may have landed during the scan. Save it before moving. Each
-        // affected file is checked again before applying its planned rewrite.
-        flushSave()
+        // A save may have replaced the source during the scan. Move its latest
+        // version and plan its own link edits again. The other plans still have
+        // to match the versions read in the background.
+        guard flushSave(), let version = RewriteVersion(id) else { beep(); return }
+        if version != scannedVersion {
+            rewrites.removeAll { $0.url == id }
+            rewrites += Self.planLinkUpdates(from: id, to: dest, files: [id], root: root, noteByName: names)
+            guard RewriteVersion(id) == version else { beep(); return }
+        }
         do {
             try FileManager.default.moveItem(at: id, to: dest)
             let changed = updateLinks(rewrites, from: id, to: dest)

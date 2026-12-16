@@ -138,6 +138,31 @@ struct VaultRenameTests {
         #expect(try fixture.read("c/Links.md") == "[folder](Note.md)")
     }
 
+    @Test("A save during the link scan moves the latest draft and keeps concurrent source edits")
+    func renameAfterSaveDuringScan() async throws {
+        let fixture = try VaultFixture(["Old.md": "[[Old]]", "Links.md": "[[Old]]", "Concurrent.md": "[[Old]] old"])
+        defer { fixture.remove() }
+        let old = try fixture.note("Old.md")
+        let concurrent = try fixture.note("Concurrent.md")
+        fixture.store.select(old)
+
+        await fixture.store.rename(old, to: "New", afterPlanning: {
+            fixture.store.content = "[[Old]] new draft"
+            fixture.store.contentEdited()
+            #expect(fixture.store.flushSave())
+            #expect(throws: Never.self) {
+                try Data("[[Old]] new external text".utf8).write(to: concurrent, options: .atomic)
+            }
+        }).value
+
+        #expect(!FileManager.default.fileExists(atPath: old.path))
+        #expect(try fixture.read("New.md") == "[[New]] new draft")
+        #expect(try fixture.read("Links.md") == "[[New]]")
+        #expect(try fixture.read("Concurrent.md") == "[[Old]] new external text")
+        #expect(fixture.store.content == "[[New]] new draft")
+        #expect(fixture.store.flushSave())
+    }
+
     @Test("Flushing an open note after a link rewrite leaves the file untouched")
     func rewrittenBufferIsClean() async throws {
         let fixture = try VaultFixture(["Target.md": "target", "Links.md": "[[Target]]"])
