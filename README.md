@@ -1,55 +1,119 @@
-# Folio
+<p align="center">
+  <img src="Resources/AppIcon/FolioAppIcon-mac.png" width="128" height="128" alt="Folio app icon">
+</p>
 
-A calm, read-only, git-aware document reader for macOS, built for reading and reviewing Markdown and HTML files in agent-managed repositories.
+<h1 align="center">Folio</h1>
 
-Folio is a native SwiftUI and AppKit app backed by a local `WKWebView` canvas. It opens your existing files in place with zero vault setup, zero editor clutter, and zero writes to disk.
+<p align="center">
+  <strong>Read-only, git-aware document reader for macOS.</strong><br>
+  Open any repository, review Markdown and HTML in place, and cite exact lines back to your agent.
+</p>
 
-## Why Folio?
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#read-only-by-design">Read-only by design</a> ·
+  <a href="#keyboard-shortcuts">Shortcuts</a> ·
+  <a href="https://github.com/ramsrib/folio/releases/latest">Latest Release</a>
+</p>
 
-When coding agents (Claude Code, Codex, and friends) author proposals, runbooks, architecture docs, and HTML decks inside a repository, reading happens outside the terminal while edits happen back in the agent session. Code editors and terminals are built for writing, not long-form reading and review.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/reader-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/reader-light.png">
+    <img src="docs/images/reader-light.png" width="840" alt="Folio reading an architecture proposal with git status sidebar, document masthead, Mermaid diagram, and comparison table">
+  </picture>
+</p>
 
-Folio focuses completely on the reading side of that loop: fast scanning, rendered inline diffs, git worktree switching, and one-keystroke citations you can paste straight back to your agent.
+Folio is an open-source macOS reader for Markdown and local HTML documents inside git repositories. It opens your files right where they live with a native SwiftUI and AppKit shell over a local `WKWebView` canvas, with zero vault setup and zero editor clutter.
+
+When coding agents (Claude Code, Codex, and friends) write specs, proposals, runbooks, and HTML decks in a repo, reading and reviewing happens outside the terminal while edits happen back in your agent session. Folio is built for the reading side of that loop.
 
 ## Install
 
-Requires **macOS 27+** on Apple Silicon. Releases are Developer ID-signed and notarized by Apple.
+Requires an Apple Silicon Mac running **macOS 27** or later. Releases are Developer ID-signed and notarized by Apple.
 
 ```bash
 brew install --cask ramsrib/tap/folio
+open /Applications/Folio.app
 ```
 
-Or download the latest `.dmg` or `.zip` directly from [GitHub Releases](https://github.com/ramsrib/folio/releases).
+To update:
 
-## What Folio Does
+```bash
+brew upgrade --cask folio
+```
 
-### Readable Markdown and Local HTML
-- **Standards-first Markdown:** Full CommonMark and GFM rendering via `apple/swift-markdown` (`cmark-gfm`) with real YAML frontmatter parsing (`jpsim/Yams`).
-- **Clean document masthead:** Surfaces `status`, `visibility`, and `last_updated` at a glance, with collapsible **Related**, **Backlinks**, and **Properties** drawers tucked neatly to the right.
-- **Wide blocks that breathe:** Wide GFM tables (with sticky first columns), syntax-highlighted code blocks, offline **Mermaid** diagrams (theme-matched, zero network dependency), and crisp ASCII diagrams break cleanly past the reading column.
-- **Rich Markdown extras:** Callouts (`> [!note]`, `> [!warning]`), footnotes, `<details>/<summary>`, read-only task lists, local images, and opt-in remote images.
-- **Sandboxed `.html` artifacts:** Open local HTML decks, reports, and previews (`folio deck.html`) right in a tab alongside Markdown docs.
-- **Themes and typography:** Five themes (**System**, **Light**, **Dark**, **Paper**, and **Frosted**), three reading fonts (**System**, **Serif**, **Monospace**), adjustable text size and measure, and optional full-width layout (`⌘,`).
+You can also download the latest `.dmg` or `.zip` directly from [GitHub Releases](https://github.com/ramsrib/folio/releases).
 
-### Git, Worktrees, and Inline Diffs
-- **100% read-only and lock-free:** Respects `.gitignore` via `git ls-files` with `GIT_OPTIONAL_LOCKS=0`, so Folio never touches `.git/index.lock` or contends with active agents. You can still open any gitignored or hidden file on demand from the terminal.
-- **Tree and Recent sidebar views:** Switch between the folder tree (with `M`/`A`/`?` git status badges and dirty-folder indicators) and a **Recent** view that pins uncommitted docs at the top.
-- **Worktree switcher:** Automatically detects sibling `git worktree` checkouts so you can jump between `main` and active agent branches from the sidebar or Command Palette (`⌘P`).
-- **Inline Rendered Diff (`⌘D`):** Highlights word-level additions and removals directly inside the rendered document against **Uncommitted**, **Previous Commit** (the file's own previous commit), or **Since Opened** (everything changed since you opened the tab).
+## Getting started
 
-### Read-to-Agent Feedback Loop
-- **Copy Quote with Source Ref (`⇧⌘C`):** Copies your selection with the exact repo-relative path, heading, and AST-derived line numbers (for example `` `docs/proposals/gateway.md` (§ Target architecture, L42-48) ``), ready to paste into your agent session.
-- **Clickable repo code references:** Inline code spans pointing to real files or `file:line` (`scripts/deploy/rollout.sh:42`) open an in-window preview with **Copy Ref** and **Open in Editor**, or `⌘`-click to jump straight to your editor.
-- **Open in External Editor (`⌘E`):** Hand off any file to System Default, Cursor, Visual Studio Code, or Zed when you want to edit by hand.
+1. **Open a repository or file.** Run `open -a Folio .` from a repo root, open a specific `.md` or `.html` file, or pick a folder from inside Folio (`⌥⌘O`).
+2. **Add a terminal helper (optional).** Drop this `folio` function into `~/.zshrc` (or `~/.bashrc`) so you can run `folio` or `folio docs/proposal.md` anywhere:
 
-### Fast Navigation and Search
-- **Quick Switcher (`⌘O` / `⌘K`):** Recency-weighted fuzzy file search, `#` prefix for headings in the current document, and `⌘↩` to open in a new tab.
-- **Repository Search (`⇧⌘F`):** Fast mtime-cached full-text search with multi-word AND matching, quoted exact phrases, and **All** / **Changed** / **docs/** scope pills.
-- **Find in Page (`⌘F`):** Searches prose, tables, code blocks, and collapsed frontmatter properties alike (auto-expanding properties when jumping to a match).
-- **One repository per window:** Session-restored tabs, back/forward history (`⌘[`/`⌘]` and two-finger swipe), hover outline, `#tags` browser (`⇧⌘Y`), backlinks from standard Markdown links and `related:` frontmatter, and live auto-reload via FSEvents.
+```bash
+folio() {
+  local a="${1:-.}" p key=file
+  if [[ -d $a ]]; then p=$(cd -- "$a" && pwd); key=vault
+  elif [[ -f $a ]]; then p="$(cd -- "$(dirname -- "$a")" && pwd)/$(basename -- "$a")"
+  else echo "folio: no such file or directory: $a" >&2; return 1; fi
+  open "folio://open?$key=$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1],safe=""))' "$p")"
+}
+```
 
-## Keyboard Shortcuts
+3. **Navigate from the keyboard.** Press `⌘O` to jump between files, `⌘D` to view inline git diffs, and `⇧⌘C` to copy a quote with exact file path, heading, and line numbers straight back to your agent.
 
-Press `⌘/` anytime inside Folio to open the searchable shortcut sheet.
+## Features
+
+### Calm, standards-first reading
+
+Folio renders CommonMark and GFM faithfully using `apple/swift-markdown` (`cmark-gfm`) and parses real YAML frontmatter with `Yams`.
+
+- **Structured document masthead:** keeps `status`, `visibility`, and `last_updated` readable at a glance on the left, with collapsible **Related**, **Backlinks**, and **Properties** drawers tucked neatly on the right.
+- **Wide blocks that breathe:** wide comparison tables (with sticky first columns), syntax-highlighted code blocks with hover Copy buttons, theme-matched offline **Mermaid** diagrams, and crisp ASCII box diagrams break cleanly past the prose column.
+- **Rich Markdown and local HTML:** supports callouts (`> [!note]`, `> [!warning]`), footnotes, `<details>/<summary>`, read-only task lists, local images, and sandboxed local `.html` decks or reports right in a tab.
+- **Themes and typography:** choose from **System**, **Light**, **Dark**, **Paper**, and **Frosted** themes, three reading fonts (**System**, **Serif**, **Monospace**), adjustable measure and text size, or full-width mode (`⌘,`).
+
+### Git, worktrees, and inline diffs
+
+Folio understands repositories without getting in the way of active agents.
+
+- **Tree and Recent sidebar views:** browse folders with `M`/`A`/`?` git status badges and dirty-folder dots, or switch to **Recent** to pin uncommitted docs at the top.
+- **Worktree switcher:** automatically detects sibling `git worktree` checkouts so you can hop between `main` and active agent branches from the sidebar footer or Command Palette (`⌘P`).
+- **Inline Rendered Diff (`⌘D`):** highlights word-level additions and removals directly inside the rendered document against **Uncommitted**, **Previous Commit** (the file's own previous commit), or **Since Opened** (everything changed since you opened the tab).
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/diff-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/diff-light.png">
+    <img src="docs/images/diff-light.png" width="840" alt="Folio showing word-level inline git diffs directly inside the rendered Markdown document">
+  </picture>
+</p>
+
+### Fast feedback loop back to your agent
+
+- **Copy Quote with Source Ref (`⇧⌘C`):** copies the selected text alongside its exact repo-relative path, heading, and AST-derived line numbers (for example `` `docs/proposals/gateway.md` (§ Summary, L24-28) ``), ready to paste into your agent session.
+- **Clickable repo code references:** inline code spans pointing to real files or `file:line` (`scripts/deploy/rollout.sh:42`) open an in-window preview with **Copy Ref** and **Open in Editor**, or `⌘`-click to jump straight into your editor.
+- **Open in External Editor (`⌘E`):** hand off any document to System Default, Cursor, Visual Studio Code, or Zed when you want to edit by hand.
+
+### Built for keyboard-first navigation
+
+- **Quick Switcher (`⌘O` / `⌘K`):** recency-weighted fuzzy file switcher, `#` prefix for headings in the current document, and `⌘↩` to open in a new tab.
+- **Repository Search (`⇧⌘F`):** fast mtime-cached full-text search with multi-word AND matching, quoted exact phrases, and **All** / **Changed** / **docs/** scopes.
+- **Find in Page (`⌘F`):** searches prose, tables, code blocks, and collapsed frontmatter properties (auto-expanding properties when jumping to a match).
+- **One repository per window:** session-restored tabs, back/forward history (`⌘[`/`⌘]` and two-finger swipe), hover outline, `#tags` browser (`⇧⌘Y`), backlinks from standard Markdown links and `related:` frontmatter, Vim-style scrolling, and live auto-reload via FSEvents.
+
+## Read-only by design
+
+**Folio never writes to your repository.** There are no file mutation paths, no hidden metadata folders, and no proprietary vault format. Your repo stays clean plain files on disk.
+
+**Lock-free git integration.** All git queries run with `GIT_OPTIONAL_LOCKS=0`, so Folio never takes `.git/index.lock` or collides with coding agents committing in the background. `.gitignore` is respected by default, while opening any gitignored or hidden file from the terminal still works on demand.
+
+**Offline by default.** Mermaid rendering and syntax highlighting are bundled inside the app with zero network dependency. Remote images are blocked until you explicitly opt in under **Settings** (`⌘,`).
+
+## Keyboard shortcuts
+
+Press `⌘/` anytime in Folio to open the searchable shortcut reference.
 
 | Action | Shortcut |
 | --- | --- |
@@ -66,66 +130,29 @@ Press `⌘/` anytime inside Folio to open the searchable shortcut sheet.
 | Settings / Shortcuts | `⌘,` / `⌘/` |
 | Vim scrolling | `j`/`k`, `h`/`l`, `d`/`u`, `gg`/`G`, `Space`/`⇧Space` |
 
-## Opening from the Terminal
-
-Open any repository, Markdown file, or HTML artifact directly with `open` or `folio://` deep links:
-
-```bash
-open -a Folio note.md
-open -a Folio deck.html
-
-open "folio://open?vault=$(pwd)"
-open "folio://open?vault=$(pwd)&file=docs/plan.md"
-open "folio://open?file=$(pwd)/README.md"
-```
-
-Add a small `folio` helper to your `~/.zshrc` (or `~/.bashrc`):
-
-```bash
-folio() {
-  local a="${1:-.}" p key=file
-  if [[ -d $a ]]; then p=$(cd -- "$a" && pwd); key=vault
-  elif [[ -f $a ]]; then p="$(cd -- "$(dirname -- "$a")" && pwd)/$(basename -- "$a")"
-  else echo "folio: no such file or directory: $a" >&2; return 1; fi
-  open "folio://open?$key=$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1],safe=""))' "$p")"
-}
-```
-
-Then run `folio` in any repo root, or `folio docs/proposal.md` to open a specific file.
-
-## Build from Source
+## Build from source
 
 Requires **macOS 27+** and a **Swift 6.4+** toolchain.
 
 ```bash
+git clone https://github.com/ramsrib/folio && cd folio
 make build      # compile the SwiftPM target
 make run        # dev loop straight from SwiftPM
 make test       # run unit tests and headless WKWebView layout invariants
 make visual     # render visual PNG snapshots to build/visual/
-make app        # package build/Folio.app
-make open       # package and launch build/Folio.app
 make install    # package and install to /Applications/Folio.app
-make clean      # remove build artifacts
 ```
 
-Releases are built, signed, notarized, and published to GitHub Releases and the Homebrew tap via GitHub Actions (`make release`). See [RELEASE.md](RELEASE.md) for details.
+## Documentation
 
-## Docs and Project Layout
+For contributors and anyone curious about the internals:
 
-- [VISION.md](VISION.md): product thesis, design principles, and future direction
-- [ARCHITECTURE.md](ARCHITECTURE.md): rendering pipeline, git/worktree layer, security model, and AppKit/SwiftUI notes
-- [RELEASE.md](RELEASE.md): signing, notarization, and Homebrew release workflow
+- [`VISION.md`](VISION.md): product thesis, design principles, and future direction
+- [`ARCHITECTURE.md`](ARCHITECTURE.md): rendering pipeline, git/worktree layer, security model, and AppKit/SwiftUI notes
+- [`RELEASE.md`](RELEASE.md): Developer ID signing, Apple notarization, and Homebrew release workflow
 
-```text
-Sources/Folio/
-  Models/         file identity, vault tree, code ranges, fuzzy match, link index
-  Storage/        DocumentSource, GitRepoService, VaultStore, FSEvents watcher, YAML frontmatter, settings
-  Reading/        MarkdownHTMLRenderer (swift-markdown), DocumentDiff, WebNoteView, scheme handlers
-  Search/         mtime-cached repository content search
-  Views/          macOS SwiftUI/AppKit chrome (sidebar, tabs, palettes, diff bar, code preview, settings)
-  Resources/Web/  bundled offline folio.css, folio.js, mermaid.min.js
-```
+Issues and pull requests are welcome.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+[MIT](LICENSE)

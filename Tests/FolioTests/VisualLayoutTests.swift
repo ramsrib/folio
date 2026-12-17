@@ -638,4 +638,403 @@ struct VisualLayoutTests {
         #expect(!bodyText.contains("â†’"), "HTML arrows decoded as Latin-1 mojibake instead of UTF-8")
         try await saveSnapshot(htmlView, named: "html-artifact.png")
     }
+
+    @Test("Generate README showcase screenshots when FOLIO_README_SHOTS_DIR is set")
+    func readmeShowcaseCapture() async throws {
+        guard let outPath = ProcessInfo.processInfo.environment["FOLIO_README_SHOTS_DIR"],
+              !outPath.isEmpty else { return }
+        let outDir = URL(fileURLWithPath: outPath, isDirectory: true)
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        _ = NSApplication.shared
+
+        // Save and restore UserDefaults keys touched during showcase capture.
+        let keysToRestore: [String] = [
+            FolioDefaults.theme.key,
+            FolioDefaults.readingFont.key,
+            FolioDefaults.bodyFontSize.key,
+            FolioDefaults.readableWidth.key,
+            FolioDefaults.fullWidth.key,
+            FolioDefaults.recentVaults.key,
+            FolioDefaults.expandedByVault.key,
+        ]
+        let savedDefaults: [String: Any] = Dictionary(uniqueKeysWithValues: keysToRestore.compactMap { k in
+            UserDefaults.standard.object(forKey: k).map { (k, $0) }
+        })
+        defer {
+            for k in keysToRestore {
+                if let v = savedDefaults[k] { UserDefaults.standard.set(v, forKey: k) }
+                else { UserDefaults.standard.removeObject(forKey: k) }
+            }
+        }
+
+        // Build a clean, realistic public git repo for the showcase screenshots.
+        let tempParent = FileManager.default.temporaryDirectory.appendingPathComponent("folio-readme-\(UUID().uuidString)")
+        let repoRoot = tempParent.appendingPathComponent("beacon-cloud")
+        defer { try? FileManager.default.removeItem(at: tempParent) }
+        try FileManager.default.createDirectory(at: repoRoot, withIntermediateDirectories: true)
+
+        func git(_ args: [String]) throws {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+            p.currentDirectoryURL = repoRoot
+            p.arguments = args
+            var env = ProcessInfo.processInfo.environment
+            env["GIT_AUTHOR_NAME"] = "Alex Rivera"
+            env["GIT_AUTHOR_EMAIL"] = "alex@beacon.example"
+            env["GIT_COMMITTER_NAME"] = "Alex Rivera"
+            env["GIT_COMMITTER_EMAIL"] = "alex@beacon.example"
+            p.environment = env
+            let pipe = Pipe()
+            p.standardOutput = pipe
+            p.standardError = pipe
+            try p.run()
+            p.waitUntilExit()
+            #expect(p.terminationStatus == 0, "git \(args.joined(separator: " ")) failed")
+        }
+
+        let rfcCommitted = """
+        ---
+        status: draft
+        visibility: internal
+        last_updated: 2026-12-16
+        linear: ENG-142
+        tags: [networking, architecture, rfc]
+        related:
+          - docs/architecture/request-flow.md
+          - docs/runbooks/deploy-checklist.md
+          - README.md
+        ---
+
+        # Edge Router Migration Proposal
+
+        > Draft proposal for replacing the legacy multi-tier ingress mesh with a regional Go front door and Envoy Gateway.
+
+        ## Summary
+
+        All API traffic, webhooks, and live WebSocket sessions currently route through a shared ingress tier managed by `scripts/deploy/rollout.sh:42`. Moving to **isolated regional cells** cuts p99 routing overhead by 38% and removes custom native proxy plugins from the release path.
+
+        ## Target Request Flow
+
+        ```mermaid
+        flowchart LR
+            Client([Client]) --> Edge[Edge Shield]
+            Edge --> Door[Regional Front Door]
+            Door --> API[API Gateway]
+            Door --> WS[Realtime Router]
+            WS --> Worker[Session Worker]
+        ```
+
+        ## Options Compared
+
+        | Option | Cold Start | Upgrade Path | Operational Overhead |
+        | --- | --- | --- | --- |
+        | **Envoy Gateway** | Fast (~1.2s) | Standard Helm chart | Low, zero custom C/Go ABI |
+        | **Go on Fargate** | Sub-second | Rolling task deploy | Very low, native metrics |
+        | **Legacy Mesh** | Slow (~14s) | Coupled `.so` rebuilds | High across 6 clusters |
+
+        ## Rollout Plan
+
+        1. **Shadow traffic in staging.** Mirror 5% of read-only API traffic for 48 hours and compare status codes and tail latency.
+        2. **Cut over webhooks first.** Shift asynchronous delivery before live WebSocket streams so retries absorb any edge hiccup.
+        3. **Decommission legacy ingress.** Remove custom proxy StatefulSets once all regional cells run clean for two release cycles.
+        """
+
+        let rfcModified = """
+        ---
+        status: draft
+        visibility: internal
+        last_updated: 2026-12-16
+        linear: ENG-142
+        tags: [networking, architecture, rfc]
+        related:
+          - docs/architecture/request-flow.md
+          - docs/runbooks/deploy-checklist.md
+          - README.md
+        ---
+
+        # Edge Router Migration Proposal
+
+        > Draft proposal for replacing the legacy multi-tier ingress mesh with a regional Go front door and Envoy Gateway.
+
+        ## Summary
+
+        All API traffic, webhooks, and live WebSocket sessions currently route through a shared ingress tier managed by `scripts/deploy/rollout.sh:42`. Moving to **isolated regional cells** cuts p99 routing overhead by 42% and eliminates custom native proxy plugins from every weekly release.
+
+        ## Target Request Flow
+
+        ```mermaid
+        flowchart LR
+            Client([Client]) --> Edge[Edge Shield]
+            Edge --> Door[Regional Front Door]
+            Door --> API[API Gateway]
+            Door --> WS[Realtime Router]
+            WS --> Worker[Session Worker]
+        ```
+
+        ## Options Compared
+
+        | Option | Cold Start | Upgrade Path | Operational Overhead |
+        | --- | --- | --- | --- |
+        | **Envoy Gateway** | Fast (~1.2s) | Standard Helm chart | Low, zero custom C/Go ABI |
+        | **Go on Fargate** | Sub-second | Rolling task deploy | Very low, native metrics |
+        | **Legacy Mesh** | Slow (~14s) | Coupled `.so` rebuilds | High across 6 clusters |
+
+        ## Rollout Plan
+
+        1. **Shadow traffic in staging.** Mirror 10% of read-only API traffic for 72 hours and verify status codes, header parity, and tail latency.
+        2. **Cut over webhooks first.** Shift asynchronous delivery before live WebSocket streams so retries absorb any edge hiccup.
+        3. **Decommission legacy ingress.** Remove custom proxy StatefulSets once all regional cells run clean for two release cycles.
+        """
+
+        let initialFiles: [String: String] = [
+            "README.md": "# Beacon Cloud\n\nArchitecture docs, proposals, and runbooks.\n\nSee [Edge Router Migration](docs/proposals/2026-12-14-edge-router-migration.md).\n",
+            "docs/architecture/request-flow.md": "---\nstatus: active\ntags: [architecture, networking]\n---\n# Request Flow\n\nEnd-to-end ingress topology. Referenced by [Edge Router Migration](../proposals/2026-12-14-edge-router-migration.md).\n",
+            "docs/proposals/2026-12-14-edge-router-migration.md": rfcCommitted,
+            "docs/runbooks/deploy-checklist.md": "---\nstatus: active\ntags: [runbook, deploy]\n---\n# Deploy Checklist\n\n1. Verify staging shadow metrics.\n2. Run canary rollout.\n",
+            "scripts/deploy/rollout.sh": "#!/usr/bin/env bash\nset -euo pipefail\n# Regional rollout helper\necho \"Rolling out cell\"\n",
+        ]
+
+        for (rel, content) in initialFiles {
+            let u = repoRoot.appendingPathComponent(rel)
+            try FileManager.default.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try content.write(to: u, atomically: true, encoding: .utf8)
+        }
+
+        try git(["init", "-q"])
+        try git(["add", "."])
+        try git(["commit", "-q", "-m", "Initial docs"])
+
+        // Create realistic working-tree changes so git badges and inline diff are live.
+        try rfcModified.write(
+            to: repoRoot.appendingPathComponent("docs/proposals/2026-12-14-edge-router-migration.md"),
+            atomically: true, encoding: .utf8
+        )
+        try "# Deploy Checklist\n\n1. Verify staging shadow metrics.\n2. Run canary rollout.\n3. Confirm p99 latency under 12ms.\n".write(
+            to: repoRoot.appendingPathComponent("docs/runbooks/deploy-checklist.md"),
+            atomically: true, encoding: .utf8
+        )
+        let notesURL = repoRoot.appendingPathComponent("docs/notes/rollout-log.md")
+        try FileManager.default.createDirectory(at: notesURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "# Rollout Log\n\nStaging shadow run started.\n".write(to: notesURL, atomically: true, encoding: .utf8)
+
+        let canonicalRoot = repoRoot.standardizedFileURL.resolvingSymlinksInPath()
+        let expandedPaths = [
+            canonicalRoot.appendingPathComponent("docs").path,
+            canonicalRoot.appendingPathComponent("docs/proposals").path,
+            canonicalRoot.appendingPathComponent("docs/runbooks").path,
+        ]
+        UserDefaults.standard.set([canonicalRoot.path: expandedPaths], forKey: FolioDefaults.expandedByVault.key)
+
+        let store = VaultStore(vault: canonicalRoot)
+        store.start()
+        // Wait for async git status snapshot to land.
+        for _ in 0..<40 {
+            if !store.git.fileStatuses.isEmpty { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+
+        let readmeURL = try #require(store.files.first { $0.relativePath == "README.md" }?.id)
+        let runbookURL = try #require(store.files.first { $0.relativePath == "docs/runbooks/deploy-checklist.md" }?.id)
+        let rfcURL = try #require(store.files.first { $0.relativePath == "docs/proposals/2026-12-14-edge-router-migration.md" }?.id)
+        store.select(readmeURL, inNewTab: true)
+        store.select(runbookURL, inNewTab: true)
+        store.select(rfcURL, inNewTab: true)
+
+        func findWebView(in view: NSView) -> WKWebView? {
+            if let wv = view as? WKWebView { return wv }
+            for sub in view.subviews {
+                if let found = findWebView(in: sub) { return found }
+            }
+            return nil
+        }
+
+        func captureShowcase(
+            theme: AppTheme,
+            appearance: NSAppearance.Name,
+            scheme: ColorScheme,
+            showDiff: Bool,
+            filename: String
+        ) async throws {
+            let settings = AppSettings()
+            settings.theme = theme
+            settings.readingFont = .system
+            settings.bodyFontSize = 15.5
+            settings.readableWidth = 680
+            settings.fullWidth = false
+
+            let ui = UIState()
+            ui.showDiff = showDiff
+
+            let winSize = NSSize(width: 1180, height: showDiff ? 825 : 865)
+            let root = ContentView()
+                .frame(width: winSize.width, height: winSize.height)
+                .environmentObject(store)
+                .environmentObject(settings)
+                .environmentObject(ui)
+                .preferredColorScheme(scheme)
+
+            let hosting = NSHostingView(rootView: root)
+            hosting.frame = NSRect(origin: .zero, size: winSize)
+            hosting.appearance = NSAppearance(named: appearance)
+
+            let window = NSWindow(
+                contentRect: NSRect(origin: .zero, size: winSize),
+                styleMask: [.borderless],
+                backing: .buffered,
+                defer: false
+            )
+            window.appearance = NSAppearance(named: appearance)
+            window.backgroundColor = settings.nsWindowBackground
+            window.contentView = hosting
+            window.orderBack(nil)
+            defer { window.orderOut(nil) }
+
+            hosting.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(350))
+
+            let webView = try #require(findWebView(in: hosting), "Expected mounted WKWebView in ContentView")
+
+            // Wait for HTML + Mermaid SVG (and diff hunks when showDiff is enabled).
+            for _ in 0..<60 {
+                let ready = (try? await webView.evaluateJavaScript("""
+                    (() => {
+                        const root = document.getElementById('folio-root');
+                        if (!root || root.innerText.trim().length < 80) return false;
+                        const svgs = document.querySelectorAll('.mermaid svg').length;
+                        if (svgs === 0) return false;
+                        if (\(showDiff ? "true" : "false")) {
+                            return document.querySelectorAll('.diff-word-ins, .folio-diff-added').length > 0;
+                        }
+                        return true;
+                    })()
+                """)) as? Bool ?? false
+                if ready { break }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            // Extra settle tick for fonts & layout.
+            try await Task.sleep(for: .milliseconds(250))
+            hosting.layoutSubtreeIfNeeded()
+
+            // Snapshot SwiftUI chrome at 2x.
+            let chromeRep = try #require(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
+            hosting.cacheDisplay(in: hosting.bounds, to: chromeRep)
+            let chromeCG = try #require(chromeRep.cgImage)
+
+            // Snapshot live WKWebView at 2x.
+            let snapConfig = WKSnapshotConfiguration()
+            snapConfig.rect = webView.bounds
+            snapConfig.snapshotWidth = NSNumber(value: Double(webView.bounds.width))
+            let webImage = try await webView.takeSnapshot(configuration: snapConfig)
+            var webRectZero = NSRect(origin: .zero, size: webImage.size)
+            let webCG = try #require(webImage.cgImage(forProposedRect: &webRectZero, context: nil, hints: nil))
+
+            let webFrameInHost = webView.convert(webView.bounds, to: hosting)
+
+            // Composite into a crisp studio macOS window frame with rounded corners, shadow, and traffic lights.
+            let scale: CGFloat = 2
+            let padX: CGFloat = 26
+            let padTop: CGFloat = 20
+            let padBottom: CGFloat = 34
+            let canvasW = winSize.width + padX * 2
+            let canvasH = winSize.height + padTop + padBottom
+            let pxW = Int(canvasW * scale)
+            let pxH = Int(canvasH * scale)
+
+            let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+            let ctx = try #require(CGContext(
+                data: nil,
+                width: pxW,
+                height: pxH,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            ctx.scaleBy(x: scale, y: scale)
+
+            // CoreGraphics coordinates have origin at bottom-left.
+            let winRect = CGRect(x: padX, y: padBottom, width: winSize.width, height: winSize.height)
+            let radius: CGFloat = 13
+            let winPath = CGPath(roundedRect: winRect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+
+            // Drop shadow
+            ctx.saveGState()
+            ctx.setShadow(
+                offset: CGSize(width: 0, height: -10),
+                blur: 24,
+                color: CGColor(red: 0, green: 0, blue: 0, alpha: theme == .dark ? 0.45 : 0.20)
+            )
+            ctx.setFillColor((settings.nsWindowBackground ?? .windowBackgroundColor).cgColor)
+            ctx.addPath(winPath)
+            ctx.fillPath()
+            ctx.restoreGState()
+
+            // Clipped window interior
+            ctx.saveGState()
+            ctx.addPath(winPath)
+            ctx.clip()
+
+            ctx.draw(chromeCG, in: winRect)
+
+            // Place live WKWebView inside its exact frame (converting flipped AppKit Y
+            // to bottom-left CoreGraphics Y), preserving the right 42pt for OutlineFloater.
+            let webYInCG = hosting.isFlipped
+                ? (winRect.maxY - webFrameInHost.maxY)
+                : (winRect.minY + webFrameInHost.minY)
+            let webDrawRect = CGRect(
+                x: winRect.minX + webFrameInHost.minX,
+                y: webYInCG,
+                width: webFrameInHost.width,
+                height: webFrameInHost.height
+            )
+            ctx.saveGState()
+            let clipWebRect = CGRect(
+                x: webDrawRect.minX,
+                y: webDrawRect.minY,
+                width: max(0, webDrawRect.width - 42),
+                height: webDrawRect.height
+            )
+            ctx.clip(to: clipWebRect)
+            ctx.draw(webCG, in: webDrawRect)
+            ctx.restoreGState()
+
+            // Draw native macOS traffic-light dots at top-left of the titlebar.
+            let tlY = winRect.maxY - 19
+            let dots: [(CGFloat, CGColor, CGColor)] = [
+                (winRect.minX + 18, CGColor(red: 1.0, green: 0.373, blue: 0.341, alpha: 1), CGColor(red: 0.87, green: 0.26, blue: 0.23, alpha: 0.7)),
+                (winRect.minX + 38, CGColor(red: 0.996, green: 0.737, blue: 0.180, alpha: 1), CGColor(red: 0.85, green: 0.60, blue: 0.10, alpha: 0.7)),
+                (winRect.minX + 58, CGColor(red: 0.157, green: 0.784, blue: 0.251, alpha: 1), CGColor(red: 0.10, green: 0.64, blue: 0.18, alpha: 0.7)),
+            ]
+            for (cx, fill, stroke) in dots {
+                let r = CGRect(x: cx - 6, y: tlY - 6, width: 12, height: 12)
+                ctx.setFillColor(fill)
+                ctx.fillEllipse(in: r)
+                ctx.setStrokeColor(stroke)
+                ctx.setLineWidth(0.5)
+                ctx.strokeEllipse(in: r.insetBy(dx: 0.25, dy: 0.25))
+            }
+            ctx.restoreGState()
+
+            // Subtle window hairline border
+            ctx.addPath(winPath)
+            ctx.setStrokeColor(
+                theme == .dark
+                    ? CGColor(red: 1, green: 1, blue: 1, alpha: 0.14)
+                    : CGColor(red: 0, green: 0, blue: 0, alpha: 0.12)
+            )
+            ctx.setLineWidth(0.75)
+            ctx.strokePath()
+
+            let finalCG = try #require(ctx.makeImage())
+            let rep = NSBitmapImageRep(cgImage: finalCG)
+            let png = try #require(rep.representation(using: .png, properties: [:]))
+            try png.write(to: outDir.appendingPathComponent(filename))
+        }
+
+        try await captureShowcase(theme: .paper, appearance: .aqua, scheme: .light, showDiff: false, filename: "reader-light.png")
+        try await captureShowcase(theme: .dark, appearance: .darkAqua, scheme: .dark, showDiff: false, filename: "reader-dark.png")
+        try await captureShowcase(theme: .paper, appearance: .aqua, scheme: .light, showDiff: true, filename: "diff-light.png")
+        try await captureShowcase(theme: .dark, appearance: .darkAqua, scheme: .dark, showDiff: true, filename: "diff-dark.png")
+    }
 }
