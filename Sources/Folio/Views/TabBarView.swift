@@ -64,19 +64,7 @@ struct TabBarView: View {
                         .onDrop(of: [.plainText],
                                 delegate: TabDropDelegate(item: url, dragging: $dragging, vault: vault))
                 }
-                if !vault.openTabs.isEmpty {
-                    Divider().frame(height: 14).opacity(0.5).padding(.horizontal, 1)
-                }
-                Button { vault.newNote() } label: {
-                    Image(systemName: "plus").font(.system(size: 12, weight: .medium))
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 8)
-                .frame(maxHeight: .infinity)
-                .contentShape(Rectangle())
-                .help("New Note (⌘N)").accessibilityLabel("New note")
-                .disabled(vault.vaultURL == nil)
+                // No "+" create button: Folio is a pure read-only reader.
             }
             .frame(maxHeight: .infinity)
             .padding(.horizontal, 2)
@@ -124,7 +112,7 @@ private struct TabChip: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: "doc.text")
+            Image(systemName: VaultStore.isHTML(url) ? "globe" : "doc.text")
                 .font(.system(size: 11))
                 .foregroundStyle(labelColor)
             Text(name)
@@ -154,8 +142,8 @@ private struct TabChip: View {
             .accessibilityLabel("Close \(name)")
         }
         .padding(.horizontal, 12)
-        // Qualified tabs get extra room — they're carrying two labels.
-        .frame(maxWidth: qualifier == nil ? 220 : 280, maxHeight: .infinity)
+        // Give tabs generous room before truncating when the tab bar isn't crowded.
+        .frame(maxWidth: qualifier == nil ? 270 : 320, maxHeight: .infinity)
         .background(chipBackground, in: TabShape(radius: 6))
         // Active tab: three-sided frame (top + sides) with softly rounded top
         // corners; the bottom is left open so it merges into the title-bar divider.
@@ -192,6 +180,7 @@ private struct TabChip: View {
             Button("Copy Wikilink") { copyToPasteboard("[[\(name)]]") }
             Button("Copy Folio Link") { copyToPasteboard(vault.folioLink(for: url)) }
             Divider()
+            Button("Open in Editor") { settings.externalEditor.open(url) }
             Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
         }
     }

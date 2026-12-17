@@ -46,45 +46,43 @@ struct VaultSwitcherView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: "shippingbox").foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                Image(systemName: "folder")
+                    .font(.system(size: 14))
+                    .foregroundStyle(.secondary)
                 PaletteTextField(text: $query,
-                                 placeholder: "Switch vault…",
+                                 placeholder: "Switch repository…",
                                  onSubmit: { _ in activate() },
                                  onMoveUp: { move(-1) }, onMoveDown: { move(1) })
                     .frame(height: 22)
                     .onChange(of: query) { selected = 0 }
             }
             .padding(16)
-            Divider()
+            Divider().opacity(0.6)
             ScrollViewReader { proxy in
-                List {
-                    ForEach(Array(rows.enumerated()), id: \.element.id) { idx, row in
-                        rowView(row, selected: idx == selected)
-                            .id(idx)
-                            .onTapGesture { selected = idx; activate() }
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(idx == selected ? settings.selectionFill : .clear)
-                            )
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        ForEach(Array(rows.enumerated()), id: \.element.id) { idx, row in
+                            rowView(row, selected: idx == selected)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(idx == selected ? settings.selectionFill : .clear)
+                                )
+                                .id(idx)
+                                .onTapGesture { selected = idx; activate() }
+                        }
                     }
+                    .padding(8)
                 }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
-                .contentMargins(8, for: .scrollContent)
+                .background(ThinScrollers())
                 .animation(.easeOut(duration: 0.12), value: selected)
                 .onChange(of: selected) { proxy.scrollTo(selected, anchor: .center) }
             }
-            Divider()
-            HStack(spacing: 10) {
-                hint("↵", "open window"); hint("⌘↵", "browse…")
-                Spacer()
-            }
-            .font(.caption).foregroundStyle(.secondary)
-            .padding(.horizontal, 14).padding(.vertical, 8)
+            Divider().opacity(0.6)
+            PaletteFooter(hints: [("↩", "open window"), ("⌘↩", "browse…")])
         }
-        .frame(width: 560, height: 400)
+        .frame(width: 620, height: 460)
         .paletteSurface()
         .onKeyPress(.downArrow) { move(1); return .handled }
         .onKeyPress(.upArrow) { move(-1); return .handled }
@@ -117,7 +115,7 @@ struct VaultSwitcherView: View {
         case .browse:
             HStack(spacing: 8) {
                 Image(systemName: "folder.badge.plus").foregroundStyle(settings.selectionTint)
-                Text("Open Other Vault…")
+                Text("Open Other Repository…")
                 Spacer()
             }
             .rowChrome()

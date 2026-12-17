@@ -11,6 +11,32 @@ struct SearchPaletteView: View {
     @StateObject private var model = ContentSearchModel()
     @State private var query = ""
     @State private var selected = 0        // flat index across all snippet rows
+    @State private var scope: SearchScope = .all
+
+    private enum SearchScope: String, CaseIterable, Identifiable {
+        case all, changed, docs
+        var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .all:     return "All"
+            case .changed: return "Changed"
+            case .docs:    return "docs/"
+            }
+        }
+    }
+
+    private var hasDocsFolder: Bool {
+        vault.files.contains { $0.relativePath.hasPrefix("docs/") }
+    }
+
+    private var scopedFiles: [MarkdownFile] {
+        let mdOnly = vault.files.filter { VaultStore.isMarkdown($0.url) }
+        switch scope {
+        case .all:     return mdOnly
+        case .changed: return mdOnly.filter { vault.git.fileStatuses[$0.relativePath] != nil }
+        case .docs:    return mdOnly.filter { $0.relativePath.hasPrefix("docs/") }
+        }
+    }
 
     // Flattened, renderable structure: a header per file followed by its snippet
     // rows; snippet rows carry their flat index for selection + scroll targeting.
@@ -39,36 +65,63 @@ struct SearchPaletteView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: "text.magnifyingglass").foregroundStyle(.secondary)
-                PaletteTextField(text: $query, placeholder: "Search in vault…",
+            HStack(spacing: 10) {
+                Image(systemName: "text.magnifyingglass")
+                    .font(.system(size: 14))
+                    .foregroundStyle(.secondary)
+                PaletteTextField(text: $query, placeholder: "Search in repository…",
                                  onSubmit: { handleSubmit($0) },
                                  onMoveUp: { move(-1) }, onMoveDown: { move(1) })
                     .frame(height: 22)
                     .onChange(of: query) { runSearch() }
                 if model.isSearching { ProgressView().controlSize(.small) }
             }
-            .padding(16)
-            Divider()
-            ScrollViewReader { proxy in
-                List {
-                    ForEach(elements) { element in
-                        elementView(element)
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
+            .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 10)
+            HStack(spacing: 6) {
+                ForEach(SearchScope.allCases.filter { s in
+                    if s == .changed { return vault.git.isGitRepo && !vault.changedFiles.isEmpty }
+                    if s == .docs { return hasDocsFolder }
+                    return true
+                }) { option in
+                    let active = scope == option
+                    Button {
+                        scope = option
+                        runSearch()
+                    } label: {
+                        Text(option.label)
+                            .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(active ? settings.selectionFill : Color.primary.opacity(0.05),
+                                        in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            .foregroundStyle(active ? settings.selectionTint : Color.secondary)
                     }
+                    .buttonStyle(.plain)
                 }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
-                .contentMargins(8, for: .scrollContent)
+                Spacer()
+            }
+            .padding(.horizontal, 16).padding(.bottom, 10)
+            Divider().opacity(0.6)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(elements) { element in
+                            elementView(element)
+                        }
+                    }
+                    .padding(8)
+                }
+                .background(ThinScrollers())
                 .animation(.easeOut(duration: 0.12), value: selected)
                 .onChange(of: selected) { proxy.scrollTo(selected, anchor: .center) }
                 .overlay { emptyState }
             }
-            Divider()
-            footer
+            Divider().opacity(0.6)
+            PaletteFooter(
+                hints: [("↩", "open"), ("⌘↩", "new tab"), ("\"…\"", "exact phrase")],
+                trailing: matchSummary
+            )
         }
-        .frame(width: 700, height: 540)
+        .frame(width: 720, height: 540)
         .paletteSurface()
         .onDisappear { model.cancel() }
         // Keep results live if the vault changes while the palette is open — the
@@ -129,30 +182,21 @@ struct SearchPaletteView: View {
         if !query.isEmpty, model.results.isEmpty, !model.isSearching {
             Text("No matches").foregroundStyle(.secondary)
         } else if query.isEmpty {
-            Text("Type to search across every note").foregroundStyle(.secondary)
+            Text("Type to search across every document").foregroundStyle(.secondary)
         }
     }
 
-    private var footer: some View {
-        HStack(spacing: 6) {
-            if !query.isEmpty, !model.results.isEmpty {
-                Text("\(model.totalMatches) \(model.totalMatches == 1 ? "match" : "matches") in \(model.totalFiles) \(model.totalFiles == 1 ? "file" : "files")")
-                if model.capped {
-                    Text("· showing top \(ContentSearchModel.fileCap)").foregroundStyle(.tertiary)
-                }
-            }
-            Spacer()
-            Text("words AND · \"exact phrase\" · ↵ open · ⌘↵ new tab").font(.caption.monospaced()).foregroundStyle(.tertiary)
-        }
-        .font(.caption).foregroundStyle(.secondary)
-        .padding(.horizontal, 14).padding(.vertical, 8)
+    private var matchSummary: String? {
+        guard !query.isEmpty, !model.results.isEmpty else { return nil }
+        let base = "\(model.totalMatches) \(model.totalMatches == 1 ? "match" : "matches") in \(model.totalFiles) \(model.totalFiles == 1 ? "file" : "files")"
+        return model.capped ? "\(base) · top \(ContentSearchModel.fileCap)" : base
     }
 
     // MARK: Actions
 
     private func runSearch() {
         selected = 0
-        model.search(query, files: vault.files)
+        model.search(query, files: scopedFiles)
     }
 
     private func move(_ delta: Int) {

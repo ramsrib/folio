@@ -41,7 +41,7 @@ struct CodeHighlighterTests {
         ]
         for (language, sample, expected) in samples {
             let styled = CodeHighlighter.highlightNS(sample, language: language, size: 14)
-            styled.enumerateAttribute(.foregroundColor, in: styled.fullRange) { value, _, _ in
+            styled.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: styled.length)) { value, _, _ in
                 #expect(value as? NSColor == expected, "\(language): \(sample)")
             }
         }

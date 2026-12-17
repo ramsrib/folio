@@ -20,13 +20,17 @@ fi
 
 echo "› swift build -c $CONFIG"
 swift build -c "$CONFIG"
-BIN="$(swift build -c "$CONFIG" --show-bin-path)/Folio"
+BIN_DIR="$(swift build -c "$CONFIG" --show-bin-path)"
+BIN="$BIN_DIR/Folio"
 
 APP="build/$APP_NAME.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/Folio"
 cp "Resources/AppIcon/Folio.icns" "$APP/Contents/Resources/Folio.icns"
+for BUNDLE in "$BIN_DIR"/*.bundle; do
+    [[ -d "$BUNDLE" ]] && cp -R "$BUNDLE" "$APP/Contents/Resources/"
+done
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -54,11 +58,20 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <array>
         <dict>
             <key>CFBundleTypeName</key><string>Markdown Document</string>
-            <key>CFBundleTypeRole</key><string>Editor</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
             <key>LSHandlerRank</key><string>Alternate</string>
             <key>LSItemContentTypes</key>
             <array>
                 <string>net.daringfireball.markdown</string>
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key><string>HTML Document</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.html</string>
             </array>
         </dict>
         <!-- Markdown only — no public.plain-text entry: the open handler rejects

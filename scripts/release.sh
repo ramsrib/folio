@@ -120,7 +120,7 @@ fi
 
 if [[ -z "${SKIP_TESTS:-}" ]]; then
   echo "==> running the test suite"
-  if ! swift test; then
+  if ! swift test -Xswiftc -warnings-as-errors; then
     echo "error: tests failed — fix them, or SKIP_TESTS=1 to release anyway" >&2
     exit 1
   fi

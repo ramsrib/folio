@@ -134,56 +134,11 @@ final class WindowCoordinator {
         guard let i = entries.firstIndex(where: { $0.window === window }) else { return }
         let store = entries[i].store
         let ref = store?.vaultURL.map(VaultRef.init)
-        let saved = store?.flushSave() ?? true
         if let pinned = ref ?? entries[i].claimed { placedFrames[pinned] = nil }
         entries.remove(at: i)
         // Closing the last window quits; keep that vault in the session so the
         // next launch reopens it. Quitting keeps everything for the same reason.
         if let ref, !isTerminating, !entries.isEmpty { VaultSession.closed(ref) }
-        if !saved, let store { recoverClosingWindow(store) }
-    }
-
-    func flushOpenWindows(recover: (VaultStore) -> Bool = { _ in false }) -> Bool {
-        let failed = entries.compactMap(\.store).filter { !$0.flushSave() }
-        return failed.map(recover).allSatisfy { $0 }
-    }
-
-    func prepareToTerminate(present: @MainActor (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }) -> Bool {
-        flushOpenWindows { store in recoverClosingWindow(store, quitting: true, present: present) }
-    }
-
-    @discardableResult
-    private func recoverClosingWindow(_ store: VaultStore, quitting: Bool = false,
-                                      present: @MainActor (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }) -> Bool {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Folio couldn’t save the note in its vault."
-        do {
-            let copy = try store.recoverUnsavedEdits()
-            alert.informativeText = "Your edits were recovered to \(copy.path)."
-            alert.addButton(withTitle: "OK")
-            alert.addButton(withTitle: "Show in Finder")
-            if present(alert) == .alertSecondButtonReturn {
-                NSWorkspace.shared.activateFileViewerSelecting([copy])
-            }
-            return true
-        } catch {
-            alert.informativeText = "Folio couldn’t write a recovery file. Copy your edits to save them somewhere else."
-            if quitting {
-                alert.addButton(withTitle: "Keep Folio Open")
-                alert.addButton(withTitle: "Copy Edits")
-                alert.addButton(withTitle: "Quit Without Saving")
-                let choice = present(alert)
-                if choice == .alertThirdButtonReturn { return true }
-                guard choice == .alertSecondButtonReturn else { return false }
-            } else {
-                alert.addButton(withTitle: "Copy Edits")
-                _ = present(alert)
-            }
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(store.content, forType: .string)
-            return false
-        }
     }
 
     func applicationWillTerminate() { isTerminating = true }

@@ -1,87 +1,122 @@
-#if os(macOS)
 import SwiftUI
 import AppKit
 import os
 
-/// Reading mode on macOS: parses the note into blocks and hands them to
-/// `NoteTextView`, which lays the whole thing out as one selectable text stream.
-///
-/// The parse plumbing mirrors the block-per-view reader it replaced (same memo,
-/// same freeze-while-hidden rule) — what changed is everything downstream of it.
+/// macOS document reader: renders Markdown via `MarkdownHTMLRenderer` (`swift-markdown`
+/// + `Yams`) inside a persistent local `WKWebView` canvas (`WebNoteView`), or opens
+/// standalone `.html` artifacts in a sandboxed `LocalHTMLArtifactView`.
 struct NoteReader: View {
     @ObservedObject var find: FindModel
+    var diffOverlay: MarkdownHTMLRenderer.DiffOverlay? = nil
+    var onOpenCodeRef: (URL, Int?) -> Void = { _, _ in }
+    var onCopyQuoteRef: (QuoteReference) -> Void = { _ in }
+
     @EnvironmentObject private var vault: VaultStore
     @EnvironmentObject private var ui: UIState
     @EnvironmentObject private var settings: AppSettings
 
-    @State private var blocks: [Block] = []
+    @State private var renderedHTML = ""
+    @State private var hasMermaid = false
     @State private var renderKey = ""
-    @State private var renderedNote: URL?
 
-    /// Parsed-block memo across tab switches, keyed by content identity.
-    @MainActor private static var parseCache: [String: [Block]] = [:]
+    private var isHTMLArtifact: Bool {
+        vault.selection.map(VaultStore.isHTML) ?? false
+    }
 
-    /// Constant while hidden behind the editor, so keystrokes never re-fire the
-    /// parse; flips to the content's identity when reading returns.
-    private var parseTaskID: String {
-        guard ui.mode == .read else { return "" }
-        return "\(vault.selection?.path ?? "")|\(contentKey)"
+    private var documentTitle: String? {
+        vault.selection.map { ($0.lastPathComponent as NSString).deletingPathExtension }
+    }
+
+    private var backlinkItems: [MarkdownHTMLRenderer.BacklinkItem] {
+        // Deduplicate multiple references from the same source doc into one crisp row.
+        var seen: Set<URL> = []
+        var out: [MarkdownHTMLRenderer.BacklinkItem] = []
+        for link in vault.backlinks where seen.insert(link.source).inserted {
+            out.append(.init(
+                sourceName: link.sourceName,
+                relativePath: vault.relativePath(for: link.source),
+                context: link.context
+            ))
+        }
+        return out
     }
 
     private var contentKey: String {
-        "\(vault.content.count)|\(vault.content.hashValue)|\(settings.lineBreaks.rawValue)"
+        let diffSig: String
+        if let overlay = diffOverlay {
+            var h = Hasher()
+            for line in overlay.addedLines.sorted() { h.combine(line) }
+            for key in overlay.deletedBeforeLine.keys.sorted() {
+                h.combine(key)
+                for chunk in overlay.deletedBeforeLine[key] ?? [] { h.combine(chunk) }
+            }
+            diffSig = "d:\(overlay.addedLines.count):\(overlay.deletedBeforeLine.count):\(h.finalize())"
+        } else {
+            diffSig = "d:0"
+        }
+        return "\(vault.selection?.path ?? "")|\(vault.content.count)|\(vault.content.hashValue)|\(settings.lineBreaks.rawValue)|\(settings.loadRemoteImages)|\(settings.showInlineTitle)|\(diffSig)|b:\(backlinkItems.count)"
+    }
+
+    private var allowedRoots: [URL] {
+        var roots: [URL] = []
+        if let root = vault.vaultURL { roots.append(root) }
+        if let dir = vault.selection?.deletingLastPathComponent() { roots.append(dir) }
+        return roots
     }
 
     var body: some View {
-        NoteTextView(
-            blocks: blocks,
-            renderKey: renderKey,
-            bodySize: settings.bodyFontSize,
-            family: settings.readingFont,
-            readableWidth: settings.columnWidth,
-            background: settings.nsPaneBackground,
-            selectionHighlight: settings.nsSelectionHighlight,
-            textColor: settings.nsTextColor,
-            secondaryTextColor: settings.nsSecondaryTextColor,
-            findMatch: settings.findMatch,
-            findCurrentMatch: settings.findCurrentMatch,
-            noteID: vault.selection,
-            isActive: ui.mode == .read,
-            find: find,
-            paletteShown: ui.anyPaletteShown,
-            scrollRequest: ui.mode == .read ? vault.scrollRequest : nil,
-            headingsReady: ui.mode == .read && renderedNote == vault.selection && renderKey == contentKey,
-            vaultURL: vault.vaultURL,
-            loadRemoteImages: settings.loadRemoteImages,
-            onToggleTask: { [note = renderedNote, key = renderKey] index in
-                guard ui.mode == .read, !ui.anyPaletteShown, vault.selection == note, contentKey == key else { return }
-                vault.toggleTask(atContentIndex: index)
-            },
-            onOpenLink: { DocumentLinkRouter.open($0, in: vault) },
-            onConsumedScrollRequest: { [note = vault.selection, request = vault.scrollRequest] in
-                if vault.selection == note, vault.scrollRequest == request { vault.scrollRequest = nil }
-            }
-        )
-        .task(id: parseTaskID) {
-            guard ui.mode == .read else { return }
-            let t0 = ContinuousClock.now
-            let key = contentKey
-            if let hit = Self.parseCache[key] {
-                blocks = hit
+        Group {
+            if isHTMLArtifact, let fileURL = vault.selection {
+                LocalHTMLArtifactView(
+                    fileURL: fileURL,
+                    readAccessRoot: vault.vaultURL ?? fileURL.deletingLastPathComponent(),
+                    revision: vault.revision
+                )
             } else {
-                let parsed = MarkdownParser.parse(vault.content,
-                                                  lineBreaks: settings.lineBreaks)
-                if Self.parseCache.count > 24 { Self.parseCache.removeAll(keepingCapacity: true) }
-                Self.parseCache[key] = parsed
-                blocks = parsed
+                WebNoteView(
+                    noteURL: vault.selection,
+                    renderedHTML: renderedHTML,
+                    hasMermaid: hasMermaid,
+                    renderKey: renderKey,
+                    theme: settings.theme,
+                    readingFont: settings.readingFont,
+                    bodyFontSize: settings.bodyFontSize,
+                    columnWidth: settings.columnWidth,
+                    loadRemoteImages: settings.loadRemoteImages,
+                    allowedRoots: allowedRoots,
+                    paletteShown: ui.anyPaletteShown,
+                    scrollRequest: vault.scrollRequest,
+                    copyReferencePulse: ui.copyReferencePulse,
+                    find: find,
+                    onOpenLink: { DocumentLinkRouter.open($0, in: vault) },
+                    onOpenCodeRef: onOpenCodeRef,
+                    onCopyQuoteRef: onCopyQuoteRef,
+                    onConsumedScrollRequest: { [note = vault.selection, request = vault.scrollRequest] in
+                        if vault.selection == note, vault.scrollRequest == request { vault.scrollRequest = nil }
+                    }
+                )
             }
-            renderKey = key
-            renderedNote = vault.selection
+        }
+        .task(id: contentKey) {
+            guard !isHTMLArtifact else { return }
+            let t0 = ContinuousClock.now
+            let opts = MarkdownHTMLRenderer.Options(
+                lineBreaks: settings.lineBreaks,
+                loadRemoteImages: settings.loadRemoteImages,
+                noteURL: vault.selection,
+                repoRoot: vault.vaultURL,
+                showInlineTitle: settings.showInlineTitle,
+                documentTitle: documentTitle,
+                diffOverlay: diffOverlay,
+                backlinks: backlinkItems
+            )
+            let result = MarkdownHTMLRenderer.render(vault.content, options: opts)
+            renderedHTML = result.html
+            hasMermaid = result.hasMermaid
+            renderKey = contentKey
             let us = (ContinuousClock.now - t0).components.attoseconds / 1_000_000_000_000
             Logger(subsystem: "com.sriramb.folio", category: "perf")
-                .debug("reading parse: \(us)µs (\(blocks.count) blocks)")
+                .debug("html render: \(us)µs (\(result.headings.count) headings)")
         }
     }
-
 }
-#endif

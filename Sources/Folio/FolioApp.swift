@@ -91,10 +91,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        coordinator.prepareToTerminate() ? .terminateNow : .terminateCancel
-    }
-
     func applicationWillTerminate(_ notification: Notification) {
         coordinator.applicationWillTerminate()
     }

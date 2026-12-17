@@ -24,24 +24,25 @@ struct TagsView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            Divider()
+            Divider().opacity(0.6)
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 2) {
                         if selectedTag == nil {
                             tagRows
                         } else if notes.isEmpty {
-                            ContentUnavailableView("No notes", systemImage: "doc.text")
+                            ContentUnavailableView("No documents", systemImage: "doc.text")
                                 .frame(maxWidth: .infinity, minHeight: 320)
                         } else {
                             noteRows
                         }
                     }
+                    .padding(8)
                     // Distinct identity per mode so the lazy stack rebuilds rows on
                     // drill-in instead of reusing tag rows (both use .id(idx)).
                     .id(selectedTag ?? "__tags__")
                 }
-                .contentMargins(8, for: .scrollContent)
+                .background(ThinScrollers())
                 .animation(.easeOut(duration: 0.12), value: selected)
                 .onChange(of: selected) {
                     if selectedTag == nil, tags.indices.contains(selected) {
@@ -51,8 +52,13 @@ struct TagsView: View {
                     }
                 }
             }
+            Divider().opacity(0.6)
+            PaletteFooter(hints: [
+                ("↩", selectedTag == nil ? "view documents" : "open"),
+                ("esc", selectedTag == nil ? "close" : "back"),
+            ])
         }
-        .frame(width: 560, height: 440)
+        .frame(width: 620, height: 460)
         .paletteSurface()
         .onKeyPress(.downArrow) { move(1); return .handled }
         .onKeyPress(.upArrow) { move(-1); return .handled }
@@ -61,13 +67,15 @@ struct TagsView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 10) {
             if selectedTag != nil {
                 Button { back() } label: { Image(systemName: "chevron.left") }
                     .buttonStyle(.plain).foregroundStyle(.secondary)
                     .accessibilityLabel("Back to tags")
             }
-            Image(systemName: selectedTag == nil ? "number" : "tag").foregroundStyle(.secondary)
+            Image(systemName: selectedTag == nil ? "number" : "tag")
+                .font(.system(size: 14))
+                .foregroundStyle(.secondary)
             PaletteTextField(text: $query,
                              placeholder: selectedTag == nil ? "Filter tags…" : "Filter #\(selectedTag!)…",
                              onSubmit: { _ in activate() },

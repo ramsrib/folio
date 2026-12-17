@@ -9,13 +9,19 @@ enum DocumentLinkRouter {
             vault.openWikilink(wiki.path, heading: wiki.heading, inNewTab: inNewTab)
             return true
         }
+        if url.scheme == "folio", url.host == "local",
+           let target = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "target" })?.value {
+            vault.openLocalLink(target, inNewTab: inNewTab)
+            return true
+        }
         if url.isFileURL, let components = URLComponents(url: url, resolvingAgainstBaseURL: true) {
             let fragment = components.percentEncodedFragment.map { "#" + $0 } ?? ""
-            vault.openLocalLink(components.percentEncodedPath + fragment)
+            vault.openLocalLink(components.percentEncodedPath + fragment, inNewTab: inNewTab)
             return true
         }
         if url.scheme == nil {
-            vault.openLocalLink(url.absoluteString)
+            vault.openLocalLink(url.absoluteString, inNewTab: inNewTab)
             return true
         }
         return false
@@ -52,30 +58,14 @@ enum DocumentLinkRouter {
         return (parts.first.map(value) ?? "", parts.dropFirst().first.map(value))
     }
 
-    @MainActor static func headingAnchor(_ fragment: String, in blocks: [Block]) -> Int? {
+    nonisolated static func headingAnchor(_ fragment: String, in markdown: String) -> Int? {
         let fragment = fragment.trimmingCharacters(in: .whitespacesAndNewlines)
-        var usedSlugs: Set<String> = []
-        for block in blocks {
-            guard case let .heading(_, raw, anchor) = block.kind else { continue }
-            // Remove optional closing ATX markers before comparing the displayed title.
-            let title = raw.replacingOccurrences(of: #"[ \t]+#+[ \t]*$"#, with: "",
-                                                 options: .regularExpression)
-            let text = String(InlineMarkdown.render(title, codeSize: 12).characters)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let base = text.lowercased().reduce(into: "") { slug, character in
-                if character.isWhitespace { slug.append("-") }
-                else if character.isLetter || character.isNumber || character == "-" || character == "_" {
-                    slug.append(character)
-                }
+        guard !fragment.isEmpty else { return nil }
+        for h in MarkdownHTMLRenderer.headings(in: markdown) {
+            if h.title.caseInsensitiveCompare(fragment) == .orderedSame
+                || h.slug.caseInsensitiveCompare(fragment) == .orderedSame {
+                return h.anchor
             }
-            var slug = base
-            var suffix = 0
-            while !usedSlugs.insert(slug).inserted {
-                suffix += 1
-                slug = "\(base)-\(suffix)"
-            }
-            if text.caseInsensitiveCompare(fragment) == .orderedSame
-                || slug.caseInsensitiveCompare(fragment) == .orderedSame { return anchor }
         }
         return nil
     }

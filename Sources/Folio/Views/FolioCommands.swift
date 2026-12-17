@@ -21,8 +21,6 @@ struct FolioCommands: Commands {
                 .disabled(ui == nil)
         }
         CommandGroup(replacing: .newItem) {
-            Button("New Note") { vault?.newNote() }
-                .keyboardShortcut("n", modifiers: .command)
             Button("Close Tab") { if let s = vault?.selection { vault?.closeTab(s) } }
                 .keyboardShortcut("w", modifiers: .command)
             Button("Reopen Closed Tab") { vault?.reopenClosedTab() }
@@ -36,10 +34,10 @@ struct FolioCommands: Commands {
             // Vaults open windows; they never replace the vault in this one.
             Button("New Window") { coordinator.openEmptyWindow() }
                 .keyboardShortcut("n", modifiers: [.command, .option])
-            Button("Switch Vault…") { ui?.showVaultSwitcher = true }
+            Button("Switch Repository…") { ui?.showVaultSwitcher = true }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
                 .disabled(ui == nil)
-            Button("Open Vault…") {
+            Button("Open Folder…") {
                 if let url = VaultPicker.choose() { coordinator.open(VaultRef(url)) }
             }
             .keyboardShortcut("o", modifiers: [.command, .option])
@@ -53,7 +51,7 @@ struct FolioCommands: Commands {
                 }
             }
             .disabled(vault?.recentVaults.isEmpty ?? true)
-            Button("Reload Vault") { vault?.refresh() }
+            Button("Reload Repository") { vault?.refresh() }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
             Divider()
             // Navigation history (Obsidian muscle memory). ⌘⌥← / ⌘⌥→ are bound
@@ -67,7 +65,7 @@ struct FolioCommands: Commands {
             Divider()
             Button("Search Files…") { ui?.showQuickSwitcher = true }
                 .keyboardShortcut("k", modifiers: .command)
-            Button("Search in Vault…") { ui?.showSearch = true }
+            Button("Search in Repository…") { ui?.showSearch = true }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
             Button("Filter Files") { ui?.sidebarFilterFocus &+= 1 }
                 .keyboardShortcut("k", modifiers: [.command, .shift])
@@ -76,12 +74,20 @@ struct FolioCommands: Commands {
             Button("Browse Tags…") { ui?.showTags = true }
                 .keyboardShortcut("y", modifiers: [.command, .shift])
             Divider()
-            Button(ui?.mode == .read ? "Writing Mode" : "Reading Mode") {
-                ui?.mode = ui?.mode == .read ? .edit : .read
+            Button("Toggle Sidebar") { ui?.toggleSidebar &+= 1 }
+                .keyboardShortcut("b", modifiers: .command)
+                .disabled(ui == nil)
+            Button("Toggle Inline Diff") { ui?.showDiff.toggle() }
+                .keyboardShortcut("d", modifiers: .command)
+                .disabled(vault?.selection == nil)
+            Button("Open in Editor") {
+                if let sel = vault?.selection { settings.externalEditor.open(sel) }
             }
             .keyboardShortcut("e", modifiers: .command)
-            // A note whose file is gone from disk is read-only.
-            .disabled(ui == nil || (vault?.isSelectionReadOnly ?? false))
+            .disabled(vault?.selection == nil || (vault?.isSelectionMissing ?? true))
+            Button("Copy Quote with Reference") { ui?.copyReferencePulse &+= 1 }
+                .keyboardShortcut("c", modifiers: [.command, .shift])
+                .disabled(vault?.selection == nil)
             // ⌘= reads as ⌘+ on a US layout — the browser/reader convention.
             Button("Bigger Text") { settings.biggerText() }
                 .keyboardShortcut("=", modifiers: .command)

@@ -27,7 +27,6 @@ struct SidebarRow: View {
     /// this is a selection it made itself and skip re-centring the row.
     let onOpenInNewTab: () -> Void
     let onToggle: () -> Void
-    let startRename: (URL) -> Void
     @EnvironmentObject private var vault: VaultStore
     @EnvironmentObject private var settings: AppSettings
     @State private var hover = false
@@ -47,13 +46,24 @@ struct SidebarRow: View {
             } else {
                 Color.clear.frame(width: 10)
             }
-            Image(systemName: node.isDirectory ? "folder" : "doc.text")
+            Image(systemName: node.isDirectory ? "folder" : (VaultStore.isHTML(node.id) ? "globe" : "doc.text"))
                 .font(.system(size: 12))
                 .foregroundStyle(selected ? settings.selectionTint : .secondary)
             Text(node.name)
                 .font(.system(size: 13, weight: selected ? .medium : .regular))
                 .lineLimit(1)
-            Spacer(minLength: 0)
+            Spacer(minLength: 4)
+            if node.isDirectory {
+                if vault.folderHasChanges(node.id) {
+                    Circle()
+                        .fill(settings.selectionTint.opacity(0.75))
+                        .frame(width: 5, height: 5)
+                }
+            } else if let status = vault.gitStatus(for: node.id) {
+                Text(status.badge)
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(status == .untracked ? Color.green : settings.selectionTint)
+            }
         }
         .padding(.vertical, 4)
         .padding(.leading, 6 + CGFloat(item.depth) * 14)
@@ -77,28 +87,18 @@ struct SidebarRow: View {
         .contextMenu {
             if node.isDirectory {
                 Button(isOpen ? "Collapse" : "Expand") { onToggle() }
-                Button("New Note in Folder") { vault.newNote(in: node.id) }
                 Divider()
                 copyItems
                 Divider()
                 Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([node.id]) }
             } else {
                 Button("Open in New Tab") { onOpenInNewTab() }
-                Button("Rename…") { startRename(node.id) }
+                Button("Open in Editor") { settings.externalEditor.open(node.id) }
                 Divider()
                 copyItems
-                // A wikilink is how notes refer to each other — copy it ready to
-                // paste into another note (Obsidian's "copy link").
-                Button("Copy Wikilink") {
-                    copyToPasteboard("[[\((node.name as NSString).deletingPathExtension)]]")
-                }
-                // A folio:// deep link straight to this note — for pasting into
-                // another app or handing an agent (Copy Wikilink's cross-app peer).
                 Button("Copy Folio Link") { copyToPasteboard(vault.folioLink(for: node.id)) }
                 Divider()
                 Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([node.id]) }
-                Divider()
-                Button("Move to Trash", role: .destructive) { vault.delete(node.id) }
             }
         }
         .focusEffectDisabled()   // suppress the blue focus ring on right-click / focus

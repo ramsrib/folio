@@ -1,69 +1,14 @@
 import Foundation
+import Markdown
 
-/// The code delimiters and their contents, using UTF-16 offsets in the source.
-/// The block parser supplies container and prose boundaries so every document
-/// consumer makes the same decision about what the delimiters belong to.
+/// Locates frontmatter, fenced/indented code blocks, HTML blocks, and inline
+/// code spans as UTF-16 `NSRange`s in raw Markdown source so tag and link
+/// indexers never match inside code or YAML.
 struct CodeRanges {
-    struct Fence {
-        let marker: Character
-        let count: Int
-        let indent: Int
-        let info: String
-
-        /// The parser removes the enclosing quote and list prefixes first.
-        init?(_ line: String) {
-            let source = line as NSString
-            var start = 0
-            while start < source.length, source.character(at: start) == 32 { start += 1 }
-            guard start <= 3, start < source.length else { return nil }
-            let character = source.character(at: start)
-            guard character == 96 || character == 126 else { return nil }
-            var end = start + 1
-            while end < source.length, source.character(at: end) == character { end += 1 }
-            guard end - start >= 3 else { return nil }
-            marker = character == 96 ? "`" : "~"
-            count = end - start
-            indent = start
-            info = source.substring(from: end).trimmingCharacters(in: Self.horizontalSpace)
-        }
-
-        private static let horizontalSpace = CharacterSet(charactersIn: " \t")
-
-        var canOpen: Bool { marker != "`" || !info.utf8.contains(96) }
-
-        func closes(_ opener: Fence) -> Bool {
-            marker == opener.marker && count >= opener.count && info.isEmpty
-        }
-    }
-
-    struct FencedBlock {
-        struct Closing {
-            let range: NSRange
-            let count: Int
-        }
-
-        let delimiter: Fence
-        let opening: NSRange
-        let closing: Closing?
-    }
-
-    struct BlockCode {
-        let range: NSRange
-        var fence: FencedBlock?
-    }
-
-    struct Boundaries {
-        var frontmatter: NSRange?
-        var blocks: [BlockCode] = []
-        var ignored: [NSRange] = []
-        var inlineEdges: [Int] = []
-    }
-
     let frontmatter: NSRange?
-    let blocks: [BlockCode]
+    let blockRanges: [NSRange]
     let ignored: [NSRange]
     let inlineCode: [CodeSpan]
-    let blockRanges: [NSRange]
     let nonProse: [NSRange]
     let code: [NSRange]
     let excluded: [NSRange]
@@ -71,20 +16,34 @@ struct CodeRanges {
     private static let blankLine = try! NSRegularExpression(pattern: #"\r?\n[ \t]*(?=\r?\n)"#)
 
     init(_ text: String) {
-        let boundaries = MarkdownParser.sourceBoundaries(in: text)
-        frontmatter = boundaries.frontmatter
-        blocks = boundaries.blocks
-        ignored = boundaries.ignored
         let source = text as NSString
         let full = NSRange(location: 0, length: source.length)
-        blockRanges = blocks.map(\.range)
+
+        let body: String
+        let bodyCharOffset: Int
+        if let parts = Frontmatter.split(text) {
+            frontmatter = NSRange(location: 0, length: parts.bodyCharOffset)
+            body = parts.body
+            bodyCharOffset = parts.bodyCharOffset
+        } else {
+            frontmatter = nil
+            body = text
+            bodyCharOffset = 0
+        }
+
+        // Map 1-based line + 1-based UTF-8 column from swift-markdown AST to UTF-16 offsets.
+        let lines = Self.lineTable(in: body, baseUTF16: bodyCharOffset)
+        var walker = BlockCollector(lines: lines)
+        walker.visit(Document(parsing: body))
+        blockRanges = walker.codeBlocks.sorted { $0.location < $1.location }
+        ignored = walker.htmlBlocks.sorted { $0.location < $1.location }
+
         nonProse = (blockRanges + ignored + [frontmatter].compactMap { $0 }).sorted { $0.location < $1.location }
         let blankLines = Self.blankLine.matches(in: text, range: full).map(\.range)
-        let edges = boundaries.inlineEdges.map { NSRange(location: $0, length: 0) }
+
         var spans: [CodeSpan] = []
         var start = 0
-        // An inline opener cannot reach across a blank line or block boundary.
-        for boundary in (nonProse + blankLines + edges).sorted(by: { $0.location < $1.location }) {
+        for boundary in (nonProse + blankLines).sorted(by: { $0.location < $1.location }) {
             if boundary.location > start {
                 spans += Self.codeSpans(in: source,
                     range: NSRange(location: start, length: boundary.location - start))
@@ -102,7 +61,6 @@ struct CodeRanges {
         CodeRanges(text).code
     }
 
-    /// Ranges from the scanner are ordered and disjoint.
     static func overlaps(_ range: NSRange, _ sorted: [NSRange]) -> Bool {
         var lo = 0
         var hi = sorted.count
@@ -142,8 +100,6 @@ struct CodeRanges {
             slashCount = character == 92 ? slashCount + 1 : 0
         }
 
-        // Find the next matching run in one pass, even when most runs are
-        // unmatched. An escaped opener leaves the rest of its run available.
         var nextByLength: [Int: Int] = [:]
         var closers = [Int?](repeating: nil, count: runs.count)
         for index in runs.indices.reversed() {
@@ -166,5 +122,62 @@ struct CodeRanges {
             index = closer + 1
         }
         return spans
+    }
+
+    // MARK: - AST SourceRange → UTF-16 NSRange
+
+    private struct LineEntry {
+        let utf16Start: Int
+        let utf16LineEnd: Int   // including trailing newline
+        let trimmedPrefix: Character?
+    }
+
+    private static func lineTable(in body: String, baseUTF16: Int) -> [LineEntry] {
+        var entries: [LineEntry] = []
+        let ns = body as NSString
+        var pos = 0
+        while pos < ns.length {
+            let lineRange = ns.lineRange(for: NSRange(location: pos, length: 0))
+            let text = ns.substring(with: lineRange)
+            let first = text.first(where: { $0 != " " && $0 != "\t" })
+            entries.append(LineEntry(utf16Start: baseUTF16 + lineRange.location,
+                                     utf16LineEnd: baseUTF16 + NSMaxRange(lineRange),
+                                     trimmedPrefix: first))
+            if NSMaxRange(lineRange) <= pos { break }
+            pos = NSMaxRange(lineRange)
+        }
+        return entries
+    }
+
+    private struct BlockCollector: MarkupWalker {
+        let lines: [LineEntry]
+        var codeBlocks: [NSRange] = []
+        var htmlBlocks: [NSRange] = []
+
+        private func range(for node: Markup) -> NSRange? {
+            guard let r = node.range else { return nil }
+            let startIdx = r.lowerBound.line - 1
+            var endIdx = (r.upperBound.column == 0 ? r.upperBound.line - 1 : r.upperBound.line) - 1
+            // cmark-gfm can report end_line on the following line when an unclosed
+            // fenced block ends at a blockquote boundary; trim non-quoted trailing lines.
+            if node.parent is BlockQuote {
+                while endIdx > startIdx, lines.indices.contains(endIdx), lines[endIdx].trimmedPrefix != ">" {
+                    endIdx -= 1
+                }
+            }
+            guard lines.indices.contains(startIdx), lines.indices.contains(endIdx),
+                  endIdx >= startIdx else { return nil }
+            let start = lines[startIdx].utf16Start
+            let end = lines[endIdx].utf16LineEnd
+            return NSRange(location: start, length: max(0, end - start))
+        }
+
+        mutating func visitCodeBlock(_ codeBlock: CodeBlock) {
+            if let r = range(for: codeBlock) { codeBlocks.append(r) }
+        }
+
+        mutating func visitHTMLBlock(_ html: HTMLBlock) {
+            if let r = range(for: html) { htmlBlocks.append(r) }
+        }
     }
 }

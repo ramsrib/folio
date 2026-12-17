@@ -110,6 +110,8 @@ final class AppSettings: ObservableObject {
     @Published var loadRemoteImages: Bool { didSet { d.set(loadRemoteImages, forKey: FolioDefaults.loadRemoteImages.key) } }
     @Published var showInlineTitle: Bool { didSet { d.set(showInlineTitle, forKey: FolioDefaults.showInlineTitle.key) } }
     @Published var lineBreaks: LineBreakMode { didSet { d.set(lineBreaks.rawValue, forKey: FolioDefaults.lineBreaks.key) } }
+    @Published var externalEditor: ExternalEditor { didSet { d.set(externalEditor.rawValue, forKey: FolioDefaults.externalEditor.key) } }
+    @Published var includeIgnoredFiles: Bool { didSet { d.set(includeIgnoredFiles, forKey: FolioDefaults.includeIgnoredFiles.key) } }
     /// Let the note fill the pane instead of sitting in a measured column. A wide
     /// window trades reading measure for less scrolling — worth having as a choice
     /// rather than a fixed answer.
@@ -160,6 +162,8 @@ final class AppSettings: ObservableObject {
         }
         fullWidth = d.object(forKey: FolioDefaults.fullWidth.key) as? Bool ?? false
         fontSmoothing = FontSmoothing(rawValue: d.string(forKey: FolioDefaults.fontSmoothing.key) ?? "") ?? .system
+        externalEditor = ExternalEditor(rawValue: d.string(forKey: FolioDefaults.externalEditor.key) ?? "") ?? .system
+        includeIgnoredFiles = d.object(forKey: FolioDefaults.includeIgnoredFiles.key) as? Bool ?? false
     }
 
     // ⌘= / ⌘- / ⌘0 (browser/reader convention), mirrored in the View menu and
@@ -186,8 +190,14 @@ final class AppSettings: ObservableObject {
     /// Top-bar (title-bar) tint; falls back to the standard window chrome color.
     var topBarBackground: Color { theme == .paper ? Color(platform: Self.paper) : Color(platform: .pWindowBackground) }
     var nsWindowBackground: PlatformColor? { theme == .paper ? Self.paper : nil }
-    /// Sidebar tint — slightly darker than the page for separation. nil = native sidebar material.
-    var sidebarBackground: Color? { theme == .paper ? Color(platform: Self.paperSidebar) : nil }
+    /// Sidebar tint — slightly separated from the page in Paper and Dark; nil = native sidebar material.
+    var sidebarBackground: Color? {
+        switch theme {
+        case .paper: return Color(platform: Self.paperSidebar)
+        case .dark:  return Color(white: 0.145)
+        default:     return nil
+        }
+    }
     /// Background for floating surfaces (palettes, outline, backlinks): theme tint or material.
     var surfaceStyle: AnyShapeStyle {
         theme == .paper ? AnyShapeStyle(Color(platform: Self.paperSurface))

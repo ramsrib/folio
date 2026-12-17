@@ -5,9 +5,9 @@ struct ContentView: View {
     @EnvironmentObject private var vault: VaultStore
     @EnvironmentObject private var ui: UIState
     @EnvironmentObject private var settings: AppSettings
-    @State private var renameTarget: URL?
-    @State private var renameText = ""
     @State private var expandedDirs: Set<URL> = []
+    @State private var sidebarMode: SidebarMode = .tree
+    private enum SidebarMode { case tree, recent }
     @State private var showSidebar = true
     @State private var sidebarWidth: CGFloat = 280
     @State private var dragStartWidth: CGFloat?
@@ -39,7 +39,7 @@ struct ContentView: View {
                     sidebar.frame(width: sidebarWidth)
                     resizeDivider
                 }
-                EditorPane()
+                DocumentPane()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
@@ -72,35 +72,15 @@ struct ContentView: View {
         .onChange(of: ui.escapePulse) { if showFilter { clearFilter() } }
         .overlay { paletteOverlay }
         .animation(.easeOut(duration: 0.14), value: paletteShown)
-        .onChange(of: vault.selection) {
-            // Only assign when the mode actually changes: setting a @Published
-            // property fires objectWillChange even for same-value writes, which
-            // re-rendered the whole window a second time on every tab switch.
-            let target: EditorMode = vault.openInEditMode && !vault.isSelectionReadOnly ? .edit : .read
-            if ui.mode != target { ui.mode = target }
-            vault.openInEditMode = false
-        }
-        // Fall back to reading if Folio loses the open note's write target.
-        .onChange(of: vault.isSelectionReadOnly) {
-            if vault.isSelectionReadOnly, ui.mode != .read {
-                withAnimation(.smooth(duration: 0.2)) { ui.mode = .read }
+        .onAppear {
+            if vault.includeIgnoredFiles != settings.includeIgnoredFiles {
+                vault.includeIgnoredFiles = settings.includeIgnoredFiles
+                if vault.vaultURL != nil { vault.refresh() }
             }
         }
-        .alert("Rename Note", isPresented: renamePresented) {
-            TextField("Name", text: $renameText)
-            Button("Cancel", role: .cancel) { renameTarget = nil }
-            Button("Rename") {
-                if let t = renameTarget { vault.rename(t, to: renameText) }
-                renameTarget = nil
-            }
-        }
-        .alert("Folio", isPresented: Binding(
-            get: { vault.fileOperationMessage != nil },
-            set: { if !$0 { vault.fileOperationMessage = nil } }
-        )) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(vault.fileOperationMessage ?? "")
+        .onChange(of: settings.includeIgnoredFiles) {
+            vault.includeIgnoredFiles = settings.includeIgnoredFiles
+            if vault.vaultURL != nil { vault.refresh() }
         }
     }
 
@@ -114,8 +94,9 @@ struct ContentView: View {
     @ViewBuilder
     private var paletteOverlay: some View {
         if paletteShown {
+            let isModal = ui.showSettings || ui.showShortcuts
             ZStack {
-                Color.black.opacity(0.001)        // invisible click-catcher
+                Color.black.opacity(isModal ? 0.14 : 0.001)
                     .ignoresSafeArea()
                     .contentShape(Rectangle())
                     .onTapGesture { ui.dismissPalettes() }
@@ -221,7 +202,7 @@ struct ContentView: View {
                 .foregroundStyle(showFilter ? settings.selectionTint : Color.secondary)
                 .disabled(vault.vaultURL == nil)
             Button { vault.refresh() } label: { Image(systemName: "arrow.clockwise") }
-                .buttonStyle(.borderless).help("Reload Vault (⇧⌘R)").accessibilityLabel("Reload vault")
+                .buttonStyle(.borderless).help("Reload Repository (⇧⌘R)").accessibilityLabel("Reload repository")
                 .disabled(vault.vaultURL == nil)
             toggleButton            // filter + reload + toggle pinned to the trailing edge
         }
@@ -277,6 +258,22 @@ struct ContentView: View {
     /// gestures, and each gets the presentation that suits it.
     private var vaultMenu: some View {
         Menu {
+            if vault.git.worktrees.count > 1 {
+                Section("Worktrees") {
+                    ForEach(vault.git.worktrees) { wt in
+                        Button {
+                            coordinator?.open(VaultRef(wt.path))
+                        } label: {
+                            if wt.isCurrent {
+                                Label(wt.displayName, systemImage: "checkmark")
+                            } else {
+                                Label(wt.displayName, systemImage: "arrow.triangle.branch")
+                            }
+                        }
+                    }
+                }
+                Divider()
+            }
             ForEach(vault.recentVaults.filter { FileManager.default.fileExists(atPath: $0.path) },
                     id: \.self) { url in
                 Button {
@@ -290,7 +287,10 @@ struct ContentView: View {
                 }
             }
             Divider()
-            Button("Open Other Vault…") {
+            Button(settings.includeIgnoredFiles ? "Hide .gitignore’d Files" : "Include .gitignore’d Files") {
+                settings.includeIgnoredFiles.toggle()
+            }
+            Button("Open Other Repository…") {
                 if let url = VaultPicker.choose() { coordinator?.open(VaultRef(url)) }
             }
         } label: {
@@ -304,6 +304,14 @@ struct ContentView: View {
                     .layoutPriority(1)
                 Text(vault.vaultURL?.lastPathComponent ?? "Folio")
                     .lineLimit(1).truncationMode(.tail)
+                if let branch = vault.git.currentBranch {
+                    Text(branch)
+                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .background(Color.primary.opacity(0.06), in: Capsule())
+                        .lineLimit(1)
+                }
             }
             .font(.system(size: 13, weight: .semibold))
             // Full strength, not `.secondary`: muted was right when this was chrome
@@ -324,9 +332,9 @@ struct ContentView: View {
         .menuIndicator(.hidden)
         // The name itself, not just the action: the row truncates a long one, and
         // this is how you read it back without dragging the sidebar wider.
-        .help(vault.vaultURL.map { "\($0.lastPathComponent) · Switch Vault (⇧⌘O)" }
-              ?? "Switch Vault (⇧⌘O)")
-        .accessibilityLabel("Switch vault")
+        .help(vault.vaultURL.map { "\($0.lastPathComponent) · Switch Repository (⇧⌘O)" }
+              ?? "Switch Repository (⇧⌘O)")
+        .accessibilityLabel("Switch repository")
         .onHover { vaultNameHovered = $0 }
         .pointerStyle(.link)
         .animation(.easeOut(duration: 0.12), value: vaultNameHovered)
@@ -370,51 +378,58 @@ struct ContentView: View {
             Image(systemName: "sidebar.leading")
         }
         .buttonStyle(.borderless)
-        .keyboardShortcut("s", modifiers: [.command, .control])   // macOS-standard Show/Hide Sidebar
-        .help("Toggle Sidebar (⌃⌘S)").accessibilityLabel("Toggle sidebar")
+        .help("Toggle Sidebar (⌘B)").accessibilityLabel("Toggle sidebar")
     }
 
     private var actionButtons: some View {
-        HStack(spacing: 8) {
-            Button { ui.showTags = true } label: { Image(systemName: "number") }
-                .buttonStyle(.borderless).imageScale(.large)
-                .help("Browse Tags").accessibilityLabel("Browse tags").disabled(vault.vaultURL == nil)
-            modeSwitch
-        }
-    }
-
-    /// Read | Write mode switch as two fixed segments, never a morphing toggle
-    /// icon: the highlighted segment *is* the current mode, the other one is the
-    /// available action. (A single swapping icon always shows the mode you're not
-    /// in, which half of users read as the current state — the ambiguity this
-    /// replaced.)
-    private var modeSwitch: some View {
-        HStack(spacing: 2) {
-            modeSegment("book", mode: .read, help: "Reading mode (⌘E toggles, Esc returns)")
-            modeSegment("pencil.line", mode: .edit, help: "Writing mode (⌘E toggles)")
-        }
-        .padding(2)
-        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .disabled(vault.selection == nil || vault.isSelectionReadOnly)
-        .opacity(vault.selection == nil || vault.isSelectionReadOnly ? 0.4 : 1)
-    }
-
-    private func modeSegment(_ icon: String, mode: EditorMode, help: String) -> some View {
-        Button {
-            withAnimation(.smooth(duration: 0.2)) { ui.mode = mode }
-        } label: {
-            Image(systemName: icon)
-                .font(.system(size: 12, weight: .medium))
-                .frame(width: 28, height: 20)
+        let hasUncommitted = vault.selection.flatMap { vault.gitStatus(for: $0) } != nil
+        return HStack(spacing: 4) {
+            Button {
+                ui.showDiff.toggle()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.left.arrow.right")
+                        .font(.system(size: 10.5, weight: .medium))
+                    Text("Diff")
+                        .font(.system(size: 11.5, weight: ui.showDiff ? .semibold : .medium))
+                    if hasUncommitted && !ui.showDiff {
+                        Circle()
+                            .fill(settings.selectionTint)
+                            .frame(width: 5, height: 5)
+                    }
+                }
+                .foregroundStyle(ui.showDiff ? settings.selectionTint : Color.secondary)
+                .padding(.horizontal, 8)
+                .frame(height: 24)
+                .background(ui.showDiff ? settings.selectionTint.opacity(0.14) : Color.primary.opacity(0.05),
+                            in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Compare Changes (⌘D)")
+            .accessibilityLabel("Compare changes")
+            .disabled(vault.selection == nil || vault.selection.map(VaultStore.isHTML) == true)
+
+            ToolbarIconButton(
+                systemImage: "number",
+                active: ui.showTags,
+                tint: settings.selectionTint,
+                help: "Browse Tags (⇧⌘Y)",
+                accessibilityLabel: "Browse tags",
+                disabled: vault.vaultURL == nil
+            ) { ui.showTags = true }
+
+            ToolbarIconButton(
+                systemImage: "square.and.pencil",
+                active: false,
+                tint: settings.selectionTint,
+                help: "Open in \(settings.externalEditor.label) (⌘E)",
+                accessibilityLabel: "Open in external editor",
+                disabled: vault.selection == nil || vault.isSelectionMissing
+            ) {
+                if let sel = vault.selection { settings.externalEditor.open(sel) }
+            }
         }
-        .buttonStyle(.plain)
-        .background(ui.mode == mode ? settings.selectionFill : .clear,
-                    in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-        .foregroundStyle(ui.mode == mode ? settings.selectionTint : Color.secondary)
-        .help(help)
-        .accessibilityLabel(mode == .read ? "Reading mode" : "Writing mode")
-        .accessibilityAddTraits(ui.mode == mode ? [.isSelected] : [])
     }
 
     private var resizeDivider: some View {
@@ -448,11 +463,16 @@ struct ContentView: View {
             }
         } else {
             VStack(spacing: 0) {
+                sidebarModeBar
                 if showFilter {
                     filterField
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
-                fileTree
+                if sidebarMode == .tree {
+                    fileTree
+                } else {
+                    recentFilesList
+                }
                 Divider()
                 vaultNameRow
             }
@@ -460,6 +480,164 @@ struct ContentView: View {
             .onAppear { restoreExpansion() }        // initial launch (onChange won't fire)
             .onChange(of: vault.vaultURL) { clearFilter(); restoreExpansion() }
         }
+    }
+
+    private var sidebarModeBar: some View {
+        let dirtyCount = vault.changedFiles.count
+        return HStack(spacing: 0) {
+            sidebarModeButton("Files", icon: "folder", mode: .tree, badge: nil)
+            sidebarModeButton("Recent", icon: "clock", mode: .recent, badge: dirtyCount > 0 ? dirtyCount : nil)
+        }
+        .padding(.horizontal, 10)
+        .overlay(alignment: .bottom) { Divider().opacity(0.6) }
+    }
+
+    private func sidebarModeButton(_ title: String, icon: String, mode: SidebarMode, badge: Int?) -> some View {
+        let active = sidebarMode == mode
+        return Button {
+            withAnimation(.easeOut(duration: 0.14)) { sidebarMode = mode }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 10.5, weight: active ? .semibold : .regular))
+                Text(title)
+                    .font(.system(size: 11.5, weight: active ? .semibold : .regular))
+                if let badge {
+                    Text("\(badge)")
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(active ? settings.selectionTint : .secondary)
+                        .padding(.horizontal, 4.5).padding(.vertical, 0.5)
+                        .background(active ? settings.selectionTint.opacity(0.14) : Color.primary.opacity(0.06),
+                                    in: Capsule())
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 7)
+            .foregroundStyle(active ? Color.primary : Color.secondary)
+            .overlay(alignment: .bottom) {
+                if active {
+                    Capsule()
+                        .fill(settings.selectionTint)
+                        .frame(height: 1.5)
+                        .padding(.horizontal, 14)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var recentFilesList: some View {
+        let words = filter.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+        func matchesFilter(_ f: MarkdownFile) -> Bool {
+            words.isEmpty || words.allSatisfy {
+                f.name.lowercased().contains($0) || f.relativePath.lowercased().contains($0)
+            }
+        }
+        let changed = vault.changedFiles.filter(matchesFilter)
+        let changedIDs = Set(changed.map(\.id))
+        let recent = vault.recentlyModifiedFiles
+            .filter { !changedIDs.contains($0.id) && matchesFilter($0) }
+            .prefix(80)
+
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 2) {
+                if !changed.isEmpty {
+                    recentSectionHeader("Changed (\(changed.count))")
+                    ForEach(changed) { file in recentRow(file) }
+                }
+                if !recent.isEmpty {
+                    recentSectionHeader("Recently Updated")
+                    ForEach(Array(recent)) { file in recentRow(file) }
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 6)
+        }
+        .background(ThinScrollers())
+        .overlay {
+            if changed.isEmpty && recent.isEmpty {
+                ContentUnavailableView("No documents", systemImage: "clock",
+                    description: Text(filterActive ? "No files match “\(filter)”." : "No Markdown or HTML files found."))
+            }
+        }
+    }
+
+    private func recentSectionHeader(_ title: String) -> some View {
+        Text(title.uppercased())
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 8)
+            .padding(.top, 8)
+            .padding(.bottom, 2)
+    }
+
+    private func recentRow(_ file: MarkdownFile) -> some View {
+        let isSelected = vault.selection == file.id
+        let status = vault.gitStatus(for: file.id)
+        let folder = (file.relativePath as NSString).deletingLastPathComponent
+        return Button {
+            vault.select(file.id, inNewTab: cmdHeld)
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: VaultStore.isHTML(file.url) ? "globe" : "doc.text")
+                    .font(.system(size: 11))
+                    .foregroundStyle(isSelected ? settings.selectionTint : .secondary)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(file.name)
+                        .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
+                        .lineLimit(1)
+                    if !folder.isEmpty {
+                        Text(folder)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+                Spacer(minLength: 4)
+                if let status {
+                    Text(status.badge)
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(status == .untracked ? Color.green : settings.selectionTint)
+                }
+                Text(Self.shortRelativeTime(file.modifiedAt))
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 8).padding(.vertical, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(isSelected ? settings.selectionFill : .clear,
+                        in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button("Open in New Tab") { vault.select(file.id, inNewTab: true) }
+            Button("Open in Editor") { settings.externalEditor.open(file.id) }
+            Divider()
+            Button("Copy Relative Path") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(file.relativePath, forType: .string)
+            }
+            Button("Copy Folio Link") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(vault.folioLink(for: file.id), forType: .string)
+            }
+            Divider()
+            Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([file.id]) }
+        }
+    }
+
+    private static func shortRelativeTime(_ date: Date) -> String {
+        let secs = Int(Date().timeIntervalSince(date))
+        if secs < 60 { return "now" }
+        if secs < 3600 { return "\(secs / 60)m" }
+        if secs < 86400 { return "\(secs / 3600)h" }
+        if secs < 86400 * 7 { return "\(secs / 86400)d" }
+        let df = DateFormatter()
+        df.dateFormat = "MMM d"
+        return df.string(from: date)
     }
 
     /// Slim, calm filter field pinned above the tree. Substring-matches file names.
@@ -510,8 +688,7 @@ struct ContentView: View {
                                        clickedRow.record(item.node.id)
                                        vault.select(item.node.id, inNewTab: true)
                                    },
-                                   onToggle: { toggleDir(item.node.id) },
-                                   startRename: startRename)
+                                   onToggle: { toggleDir(item.node.id) })
                             .id(item.node.id)          // reveal target for scroll-to
                             .padding(.horizontal, 6)
                     }
@@ -522,7 +699,13 @@ struct ContentView: View {
             .onChange(of: vault.selection) { revealSelection(proxy) }
             // Folder links in a note reveal the folder here instead of Finder.
             .onChange(of: vault.sidebarRevealRequest) { revealRequestedFolder(proxy) }
-            .onAppear { revealRequestedFolder(proxy) }   // sidebar may mount after the request
+            .onAppear {
+                if vault.sidebarRevealRequest != nil {
+                    revealRequestedFolder(proxy)
+                } else {
+                    revealSelection(proxy)
+                }
+            }
             .overlay {
                 if vault.tree.isEmpty {
                     ContentUnavailableView("No notes", systemImage: "doc.text",
@@ -676,17 +859,6 @@ struct ContentView: View {
         all[root.path] = expandedDirs.map(\.path)
         UserDefaults.standard.set(all, forKey: expandedKey)
     }
-
-    // MARK: Rename
-
-    private var renamePresented: Binding<Bool> {
-        Binding(get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } })
-    }
-
-    private func startRename(_ url: URL) {
-        renameText = url.lastPathComponent
-        renameTarget = url
-    }
 }
 
 /// Which sidebar row the user just clicked, so `revealSelection` can tell a
@@ -715,5 +887,38 @@ private final class ClickedRow {
         defer { id = nil }
         guard let selection, id == selection else { return false }
         return Date().timeIntervalSince(at) < 1
+    }
+}
+
+
+/// Uniform, Apple-native title-bar icon button with subtle hover fill.
+private struct ToolbarIconButton: View {
+    let systemImage: String
+    let active: Bool
+    let tint: Color
+    let help: String
+    let accessibilityLabel: String
+    var disabled: Bool = false
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(active ? tint : Color.secondary)
+                .frame(width: 26, height: 24)
+                .background(
+                    active ? tint.opacity(0.14) : (hovered ? Color.primary.opacity(0.07) : Color.clear),
+                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.38 : 1)
+        .onHover { hovered = $0 }
+        .help(help)
+        .accessibilityLabel(accessibilityLabel)
     }
 }

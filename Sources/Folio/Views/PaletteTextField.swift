@@ -150,3 +150,23 @@ struct PaletteTextField: NSViewRepresentable {
         }
     }
 }
+
+
+private extension NSTextView {
+    func applySelectionHighlight(_ color: NSColor?) {
+        let background = color ?? .selectedTextBackgroundColor
+        guard selectedTextAttributes[.backgroundColor] as? NSColor != background else { return }
+        if let color {
+            selectedTextAttributes = [.backgroundColor: color]
+        } else {
+            selectedTextAttributes = [.backgroundColor: NSColor.selectedTextBackgroundColor,
+                                      .foregroundColor: NSColor.selectedTextColor]
+        }
+    }
+
+    func applyCaretColor(_ color: NSColor?) {
+        let target = color ?? .textInsertionPointColor
+        guard insertionPointColor != target else { return }
+        insertionPointColor = target
+    }
+}

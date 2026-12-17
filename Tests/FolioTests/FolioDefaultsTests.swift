@@ -7,9 +7,9 @@ struct FolioDefaultsTests {
     func keys() {
         let expected: Set<String> = [
             "folio.active_by_vault", "folio.body_font_size", "folio.did_migrate_single_vault",
-            "folio.expanded_by_vault", "folio.font_smoothing", "folio.full_width",
-            "folio.line_breaks", "folio.load_remote_images", "folio.open_vaults", "folio.preserve_line_breaks",
-            "folio.readable_width", "folio.reading_font", "folio.recent_vaults",
+            "folio.expanded_by_vault", "folio.external_editor", "folio.font_smoothing", "folio.full_width",
+            "folio.include_ignored_files", "folio.line_breaks", "folio.load_remote_images", "folio.open_vaults",
+            "folio.preserve_line_breaks", "folio.readable_width", "folio.reading_font", "folio.recent_vaults",
             "folio.recents_by_vault", "folio.show_inline_title", "folio.tabs_by_vault",
             "folio.theme", "folio.vault_bookmark", "folio.vault_path", "folio.window_frames_by_vault",
         ]

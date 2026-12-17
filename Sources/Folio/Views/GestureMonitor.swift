@@ -85,13 +85,10 @@ struct GestureMonitor: NSViewRepresentable {
             guard event.keyCode == 53,                      // Esc
                   let win = view?.window, event.window === win else { return false }
             if ui.anyPaletteShown { ui.dismissPalettes(); return true }
-            if ui.mode == .read {
-                // Reading mode can have no first responder. Always consume Esc
-                // here so it closes the find bar without AppKit's unhandled-key beep.
-                ui.escapePulse &+= 1
-                return true
-            }
-            return false   // edit mode: the text view's cancelOperation owns Esc
+            // Always consume Esc so it closes the find bar / sidebar filter
+            // without AppKit's unhandled-key beep.
+            ui.escapePulse &+= 1
+            return true
         }
 
         /// Map a horizontal swipe to Back/Forward. Direction per the NSEvent.h header:

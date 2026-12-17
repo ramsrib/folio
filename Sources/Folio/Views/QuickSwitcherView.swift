@@ -37,12 +37,10 @@ struct QuickSwitcherView: View {
     private enum Row: Identifiable {
         case file(Candidate)
         case heading(OutlineItem, FuzzyMatch.Result?)
-        case create(String)
         var id: String {
             switch self {
             case .file(let c):        return "f:" + c.file.id.path
             case .heading(let h, _):  return "h:\(h.charIndex)"
-            case .create:             return "create"
             }
         }
     }
@@ -66,10 +64,7 @@ struct QuickSwitcherView: View {
     private func recompute() {
         rows = isHeadingMode
             ? headingCandidates.map { Row.heading($0.0, $0.1) }
-            : fileCandidates.map(Row.file) + (showsCreate ? [Row.create(trimmedQuery)] : [])
-        // A rebuild triggered by the vault changing underneath us (a watcher
-        // event while the palette is open) doesn't reset `selected` the way a
-        // query change does, so keep it in range.
+            : fileCandidates.map(Row.file)
         if selected >= rows.count { selected = max(0, rows.count - 1) }
     }
 
@@ -119,49 +114,46 @@ struct QuickSwitcherView: View {
             .map { ($0.0, $0.1) }
     }
 
-    /// Offer create-on-miss when the (file-mode) query names no existing note.
-    private var showsCreate: Bool {
-        guard !isHeadingMode, !trimmedQuery.isEmpty else { return false }
-        return !vault.files.contains { $0.name.lowercased() == trimmedQuery.lowercased() }
-    }
-
     // MARK: View
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: isHeadingMode ? "number" : "magnifyingglass").foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                Image(systemName: isHeadingMode ? "number" : "magnifyingglass")
+                    .font(.system(size: 14))
+                    .foregroundStyle(.secondary)
                 PaletteTextField(text: $query,
-                                 placeholder: isHeadingMode ? "Jump to heading…" : "Search files by name…  (# for headings)",
+                                 placeholder: isHeadingMode ? "Jump to heading…" : "Search files by name…",
                                  onSubmit: { handleSubmit($0) },
                                  onMoveUp: { move(-1) }, onMoveDown: { move(1) })
                     .frame(height: 22)
                     .onChange(of: query) { selected = 0; recompute() }
             }
             .padding(16)
-            Divider()
+            Divider().opacity(0.6)
             ScrollViewReader { proxy in
-                List {
-                    ForEach(Array(rows.enumerated()), id: \.element.id) { idx, row in
-                        rowView(row, selected: idx == selected)
-                            .id(idx)
-                            .onTapGesture { activate(row, newTab: commandHeld) }
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(idx == selected ? settings.selectionFill : .clear)
-                            )
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        ForEach(Array(rows.enumerated()), id: \.element.id) { idx, row in
+                            rowView(row, selected: idx == selected)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(idx == selected ? settings.selectionFill : .clear)
+                                )
+                                .id(idx)
+                                .onTapGesture { activate(row, newTab: commandHeld) }
+                        }
                     }
+                    .padding(8)
                 }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
-                .contentMargins(8, for: .scrollContent)
+                .background(ThinScrollers())
                 .animation(.easeOut(duration: 0.12), value: selected)
                 .onChange(of: selected) { proxy.scrollTo(selected, anchor: .center) }
                 .overlay { if rows.isEmpty { emptyState } }
             }
-            Divider()
-            footer
+            Divider().opacity(0.6)
+            PaletteFooter(hints: [("↩", "open"), ("⌘↩", "new tab"), ("#", "headings")])
         }
         .frame(width: 620, height: 460)
         .paletteSurface()
@@ -184,14 +176,12 @@ struct QuickSwitcherView: View {
             fileRow(c)
         case .heading(let item, let match):
             headingRow(item, match)
-        case .create(let q):
-            createRow(q)
         }
     }
 
     private func fileRow(_ c: Candidate) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: "doc.text").foregroundStyle(.secondary)
+            Image(systemName: VaultStore.isHTML(c.file.url) ? "globe" : "doc.text").foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 1) {
                 Text(FuzzyMatch.highlighted(c.file.name, c.nameMatch, tint: settings.selectionTint)).lineLimit(1)
                 if c.file.relativePath != "\(c.file.name).md" {
@@ -215,41 +205,12 @@ struct QuickSwitcherView: View {
         .rowChrome()
     }
 
-    private func createRow(_ q: String) -> some View {
-        var label = AttributedString("Create ")
-        var quoted = AttributedString("\"\(q)\"")
-        quoted.inlinePresentationIntent = .stronglyEmphasized
-        label += quoted
-        return HStack(spacing: 8) {
-            Image(systemName: "plus.circle").foregroundStyle(settings.selectionTint)
-            Text(label)
-            Spacer()
-        }
-        .rowChrome()
-    }
-
     @ViewBuilder private var emptyState: some View {
         if isHeadingMode {
-            Text(vault.outline.isEmpty ? "No headings in this note" : "No matching headings")
+            Text(vault.outline.isEmpty ? "No headings in this document" : "No matching headings")
                 .foregroundStyle(.secondary)
         } else {
             Text("No matching files").foregroundStyle(.secondary)
-        }
-    }
-
-    private var footer: some View {
-        HStack(spacing: 10) {
-            hint("↵", "open"); hint("⌘↵", "new tab"); hint("⇧↵", "create"); hint("#", "headings")
-            Spacer()
-        }
-        .font(.caption).foregroundStyle(.secondary)
-        .padding(.horizontal, 14).padding(.vertical, 8)
-    }
-
-    private func hint(_ keys: String, _ label: String) -> some View {
-        HStack(spacing: 4) {
-            Text(keys).font(.caption.monospaced())
-            Text(label)
         }
     }
 
@@ -278,15 +239,8 @@ struct QuickSwitcherView: View {
         _ = handleReturn(mods)
     }
 
-    /// ↵ opens/jumps in the current tab; ⌘↵ opens in a new tab; ⇧↵ creates from
-    /// the query anywhere. The ⌘ split matches Notion (and the browser it models):
-    /// navigating goes where you already are unless you ask for a new tab.
+    /// ↵ opens/jumps in the current tab; ⌘↵ opens in a new tab.
     private func handleReturn(_ modifiers: EventModifiers) -> KeyPress.Result {
-        if modifiers.contains(.shift) {
-            // Not in heading mode — a "#…" query is a jump target, not a note name.
-            if !isHeadingMode, !trimmedQuery.isEmpty { createFromQuery() }
-            return .handled
-        }
         guard rows.indices.contains(selected) else { return .handled }
         activate(rows[selected], newTab: modifiers.contains(.command))
         return .handled
@@ -296,13 +250,7 @@ struct QuickSwitcherView: View {
         switch row {
         case .file(let c):        vault.select(c.file.id, inNewTab: newTab)
         case .heading(let item, _): vault.scrollRequest = item.charIndex
-        case .create(let q):      vault.createNote(named: q)
         }
-        ui.showQuickSwitcher = false
-    }
-
-    private func createFromQuery() {
-        vault.createNote(named: trimmedQuery)
         ui.showQuickSwitcher = false
     }
 }
@@ -310,6 +258,6 @@ struct QuickSwitcherView: View {
 /// Shared padding/hit-area for a switcher row.
 private extension View {
     func rowChrome() -> some View {
-        self.padding(.vertical, 5).padding(.horizontal, 8).contentShape(Rectangle())
+        self.padding(.vertical, 6).padding(.horizontal, 10).contentShape(Rectangle())
     }
 }

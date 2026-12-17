@@ -40,17 +40,27 @@ struct CommandPaletteView: View {
     static func commands(vault: VaultStore, ui: UIState, settings: AppSettings,
                          coordinator: WindowCoordinator?) -> [AppCommand] {
         var c: [AppCommand] = [
-            AppCommand(title: "New Note", subtitle: "⌘N") { vault.newNote() },
             AppCommand(title: "New Window", subtitle: "⌥⌘N") { coordinator?.openEmptyWindow() },
-            AppCommand(title: "Open Folder as Vault…", subtitle: "⌥⌘O") {
+            AppCommand(title: "Open Folder as Repository…", subtitle: "⌥⌘O") {
                 if let coordinator, let url = VaultPicker.choose() { coordinator.open(VaultRef(url)) }
             },
-            AppCommand(title: "Switch Vault…", subtitle: "⇧⌘O") { ui.showVaultSwitcher = true },
+            AppCommand(title: "Switch Repository…", subtitle: "⇧⌘O") { ui.showVaultSwitcher = true },
         ]
         for url in vault.recentVaults where url != vault.vaultURL {
-            c.append(AppCommand(title: "Open Vault: \(url.lastPathComponent)", subtitle: nil) { coordinator?.open(VaultRef(url)) })
+            c.append(AppCommand(title: "Open Repository: \(url.lastPathComponent)", subtitle: nil) { coordinator?.open(VaultRef(url)) })
         }
-        c.append(AppCommand(title: "Reload Vault", subtitle: "⇧⌘R") { vault.refresh() })
+        if vault.git.worktrees.count > 1 {
+            for wt in vault.git.worktrees where !wt.isCurrent {
+                c.append(AppCommand(title: "Switch Worktree: \(wt.displayName)", subtitle: wt.path.lastPathComponent) {
+                    coordinator?.open(VaultRef(wt.path))
+                })
+            }
+        }
+        c.append(AppCommand(title: "Include .gitignore’d Files",
+                            subtitle: settings.includeIgnoredFiles ? "On" : "Off") {
+            settings.includeIgnoredFiles.toggle()
+        })
+        c.append(AppCommand(title: "Reload Repository", subtitle: "⇧⌘R") { vault.refresh() })
         if let sel = vault.selection {
             c.append(AppCommand(title: "Close Tab", subtitle: "⌘W") { vault.closeTab(sel) })
             if !vault.isSelectionMissing || !vault.content.isEmpty {
@@ -64,13 +74,22 @@ struct CommandPaletteView: View {
         c.append(AppCommand(title: "Previous Tab", subtitle: "⌃⇧⇥") { vault.cycleTab(-1) })
         c.append(AppCommand(title: "Back", subtitle: "⌘[") { vault.goBack() })
         c.append(AppCommand(title: "Forward", subtitle: "⌘]") { vault.goForward() })
-        c.append(AppCommand(title: "Toggle Sidebar", subtitle: "⌃⌘S") { ui.toggleSidebar &+= 1 })
-        if !vault.isSelectionReadOnly {
-            c.append(AppCommand(title: ui.mode == .read ? "Writing Mode" : "Reading Mode", subtitle: "⌘E") {
-                ui.mode = ui.mode == .read ? .edit : .read })
+        c.append(AppCommand(title: "Toggle Sidebar", subtitle: "⌘B") { ui.toggleSidebar &+= 1 })
+        if let sel = vault.selection, !vault.isSelectionMissing {
+            c.append(AppCommand(title: "Open in Editor", subtitle: "⌘E") {
+                settings.externalEditor.open(sel)
+            })
+        }
+        if vault.selection != nil {
+            c.append(AppCommand(title: ui.showDiff ? "Hide Inline Diff" : "Show Inline Diff", subtitle: "⌘D") {
+                ui.showDiff.toggle()
+            })
+            c.append(AppCommand(title: "Copy Quote with Reference", subtitle: "⇧⌘C") {
+                ui.copyReferencePulse &+= 1
+            })
         }
         c.append(AppCommand(title: "Search Files…", subtitle: "⌘K") { ui.showQuickSwitcher = true })
-        c.append(AppCommand(title: "Search in Vault…", subtitle: "⇧⌘F") { ui.showSearch = true })
+        c.append(AppCommand(title: "Search in Repository…", subtitle: "⇧⌘F") { ui.showSearch = true })
         c.append(AppCommand(title: "Browse Tags", subtitle: "⇧⌘Y") { ui.showTags = true })
         c.append(AppCommand(title: "Filter Files", subtitle: "⇧⌘K") { ui.sidebarFilterFocus &+= 1 })
         for theme in AppTheme.allCases {
@@ -94,7 +113,6 @@ struct CommandPaletteView: View {
             c.append(AppCommand(title: "Copy Folio Link", subtitle: nil) { [vault] in
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(vault.folioLink(for: sel), forType: .string) })
-            c.append(AppCommand(title: "Move Note to Trash", subtitle: nil) { vault.delete(sel) })
         }
         if vault.selection != nil {
             // Info-as-command (Obsidian keeps this in a status bar; Folio has no
@@ -128,8 +146,10 @@ struct CommandPaletteView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: "command").foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                Image(systemName: "command")
+                    .font(.system(size: 14))
+                    .foregroundStyle(.secondary)
                 PaletteTextField(text: $query, placeholder: "Run a command…",
                                  onSubmit: { _ in runSelected() },
                                  onMoveUp: { move(-1) }, onMoveDown: { move(1) })
@@ -137,21 +157,24 @@ struct CommandPaletteView: View {
                     .onChange(of: query) { selected = 0 }
             }
             .padding(16)
-            Divider()
+            Divider().opacity(0.6)
             ScrollViewReader { proxy in
-                List {
-                    ForEach(Array(results.enumerated()), id: \.element.cmd.id) { idx, entry in
-                        row(idx, entry)
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        ForEach(Array(results.enumerated()), id: \.element.cmd.id) { idx, entry in
+                            row(idx, entry)
+                        }
                     }
+                    .padding(8)
                 }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
-                .contentMargins(8, for: .scrollContent)
+                .background(ThinScrollers())
                 .animation(.easeOut(duration: 0.12), value: selected)
                 .onChange(of: selected) { proxy.scrollTo(selected, anchor: .center) }
             }
+            Divider().opacity(0.6)
+            PaletteFooter(hints: [("↩", "run"), ("esc", "close")])
         }
-        .frame(width: 560, height: 420)
+        .frame(width: 620, height: 460)
         .paletteSurface()
         .onKeyPress(.downArrow) { move(1); return .handled }
         .onKeyPress(.upArrow) { move(-1); return .handled }
@@ -163,23 +186,33 @@ struct CommandPaletteView: View {
     /// is a single expression, and it sits right at the type-checker's limit.
     @ViewBuilder
     private func row(_ idx: Int, _ entry: (cmd: AppCommand, match: FuzzyMatch.Result?)) -> some View {
-        HStack {
+        HStack(spacing: 8) {
             Text(title(entry))
+                .font(.system(size: 13))
             Spacer()
             if let s = entry.cmd.subtitle {
-                Text(s).font(.caption).foregroundStyle(.secondary)
+                if s == "On" || s == "Off" {
+                    Text(s)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(s == "On" ? settings.selectionTint : .secondary)
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(s == "On" ? settings.selectionFill : Color.primary.opacity(0.05),
+                                    in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                } else {
+                    PaletteKeycap(text: s)
+                }
             }
         }
-        .padding(.vertical, 5)
-        .padding(.horizontal, 8)
-        .contentShape(Rectangle())
-        .id(idx)
-        .onTapGesture { run(entry.cmd) }
-        .listRowSeparator(.hidden)
-        .listRowBackground(
+        .padding(.vertical, 6)
+        .padding(.horizontal, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(idx == selected ? settings.selectionFill : .clear)
         )
+        .contentShape(Rectangle())
+        .id(idx)
+        .onTapGesture { run(entry.cmd) }
     }
 
     /// Emphasize the fuzzy-matched characters (bold + accent).

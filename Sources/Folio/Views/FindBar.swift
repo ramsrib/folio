@@ -30,17 +30,24 @@ struct FindBar: View {
                     .fixedSize()
             }
 
-            Button { find.caseSensitive.toggle() } label: { Text("Aa").font(.system(size: 14, weight: .semibold)) }
-                .foregroundStyle(find.caseSensitive ? settings.selectionTint : .secondary)
-                .help("Case sensitive")
+            Button { find.caseSensitive.toggle() } label: {
+                Text("Aa")
+                    .font(.system(size: 12.5, weight: find.caseSensitive ? .semibold : .medium))
+                    .foregroundStyle(find.caseSensitive ? settings.selectionTint : .secondary)
+                    .padding(.horizontal, 6).padding(.vertical, 2.5)
+                    .background(find.caseSensitive ? settings.selectionFill : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .help("Case sensitive")
 
-            Divider().frame(height: 20)
+            Divider().frame(height: 18)
 
-            Button { find.prev() } label: { Image(systemName: "chevron.up") }
+            Button { find.prev() } label: { Image(systemName: "chevron.up").font(.system(size: 13, weight: .medium)) }
                 .disabled(find.total == 0).help("Previous match (⌘⇧G)")
-            Button { find.next() } label: { Image(systemName: "chevron.down") }
+            Button { find.next() } label: { Image(systemName: "chevron.down").font(.system(size: 13, weight: .medium)) }
                 .disabled(find.total == 0).help("Next match (↩ / ⌘G)")
-            Button { find.close() } label: { Image(systemName: "xmark") }
+            Button { find.close() } label: { Image(systemName: "xmark").font(.system(size: 12.5, weight: .medium)) }
                 .help("Close (esc)").accessibilityLabel("Close find")
         }
         .buttonStyle(.borderless)

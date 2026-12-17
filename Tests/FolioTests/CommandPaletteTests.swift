@@ -12,7 +12,7 @@ struct CommandPaletteTests {
             let commands = CommandPaletteView.commands(vault: store, ui: ui, settings: AppSettings(), coordinator: nil)
             let titles = commands.map(\.title)
             #expect(titles.contains("New Window"))
-            #expect(titles.contains("Open Folder as Vault…"))
+            #expect(titles.contains("Open Folder as Repository…"))
             #expect(titles.contains("Find in Page"))
             let newWindow = try #require(commands.first { $0.title == "New Window" })
             #expect(newWindow.subtitle == "⌥⌘N")

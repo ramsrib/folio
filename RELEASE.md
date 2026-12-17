@@ -21,10 +21,7 @@ ramsrib/folio` does the same (`-f bump=minor`, `-f version=v1.2.3`,
 
 The preflight runs `swift test` and stops on a failure, so a red suite never
 reaches notarization (`SKIP_TESTS=1 make release-local` overrides it, from a
-Mac). **Run `make ios-test` by hand when the iOS app changed** (it needs an
-iOS 27 simulator runtime: `xcodebuild -downloadPlatform iOS`): the release
-leaves it out, since it needs a booted simulator and a generated Xcode project,
-and a simulator that won't boot shouldn't block a macOS release.
+Mac).
 
 ## What a release does
 

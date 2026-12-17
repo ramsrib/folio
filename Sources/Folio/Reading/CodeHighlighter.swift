@@ -101,6 +101,111 @@ enum CodeHighlighter {
         return storage
     }
 
+    private static let sqlKeywords: Set<String> = [
+        "select", "from", "where", "join", "left", "right", "inner", "outer", "full",
+        "on", "as", "group", "by", "order", "having", "limit", "offset", "distinct",
+        "insert", "into", "values", "update", "set", "delete", "create", "alter", "drop",
+        "table", "index", "view", "role", "grant", "revoke", "begin", "commit", "rollback",
+        "and", "or", "not", "in", "is", "null", "exists", "between", "like", "ilike",
+        "case", "when", "then", "else", "end", "union", "all", "with", "returning",
+    ]
+
+    /// Pure HTML syntax highlighting emitting `<span class="tok-...">` spans.
+    /// Zero JS cost and safe to run off the main actor.
+    nonisolated static func highlightHTML(_ code: String, language: String) -> String {
+        let lang = language.lowercased()
+        if lang == "diff" || lang == "patch" {
+            return code.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map { line in
+                let escaped = escapeHTML(String(line))
+                if line.hasPrefix("+++") || line.hasPrefix("---") {
+                    return "<span class=\"tok-comment\">\(escaped)</span>"
+                } else if line.hasPrefix("+") {
+                    return "<span class=\"tok-diff-add\">\(escaped)</span>"
+                } else if line.hasPrefix("-") {
+                    return "<span class=\"tok-diff-del\">\(escaped)</span>"
+                } else if line.hasPrefix("@@") {
+                    return "<span class=\"tok-diff-hunk\">\(escaped)</span>"
+                }
+                return escaped
+            }.joined(separator: "\n")
+        }
+
+        let ns = code as NSString
+        let full = NSRange(location: 0, length: ns.length)
+        guard full.length > 0 else { return "" }
+
+        // 1. Collect high-priority string & comment spans (they mask everything inside).
+        var spans: [(range: NSRange, cls: String)] = []
+        tokens(for: lang).enumerateMatches(in: code, range: full) { m, _, _ in
+            guard let m, m.range.length > 0 else { return }
+            let cls = m.range(at: 1).location == NSNotFound ? "tok-comment" : "tok-string"
+            spans.append((m.range, cls))
+        }
+        let masks = spans.map(\.range)
+
+        func overlapsMask(_ r: NSRange) -> Bool {
+            // Binary search over sorted non-overlapping masks
+            var lo = 0, hi = masks.count - 1
+            while lo <= hi {
+                let mid = (lo + hi) >> 1
+                let m = masks[mid]
+                if NSMaxRange(r) <= m.location { hi = mid - 1 }
+                else if r.location >= NSMaxRange(m) { lo = mid + 1 }
+                else { return true }
+            }
+            return false
+        }
+
+        // 2. Keywords & numbers outside strings/comments.
+        let isSQL = lang == "sql" || lang == "postgres" || lang == "postgresql" || lang == "psql" || lang == "duckdb"
+        identifier.enumerateMatches(in: code, range: full) { m, _, _ in
+            guard let m, !overlapsMask(m.range) else { return }
+            let word = ns.substring(with: m.range)
+            if keywords.contains(word) || (isSQL && sqlKeywords.contains(word.lowercased())) {
+                spans.append((m.range, "tok-keyword"))
+            }
+        }
+        number.enumerateMatches(in: code, range: full) { m, _, _ in
+            guard let m, !overlapsMask(m.range) else { return }
+            spans.append((m.range, "tok-number"))
+        }
+
+        spans.sort { $0.range.location < $1.range.location }
+
+        var out = ""
+        out.reserveCapacity(code.utf8.count + spans.count * 28)
+        var cursor = 0
+        for (range, cls) in spans {
+            guard range.location >= cursor else { continue }
+            if range.location > cursor {
+                out += escapeHTML(ns.substring(with: NSRange(location: cursor, length: range.location - cursor)))
+            }
+            out += "<span class=\"\(cls)\">"
+            out += escapeHTML(ns.substring(with: range))
+            out += "</span>"
+            cursor = NSMaxRange(range)
+        }
+        if cursor < full.length {
+            out += escapeHTML(ns.substring(from: cursor))
+        }
+        return out
+    }
+
+    nonisolated static func escapeHTML(_ text: String) -> String {
+        var out = ""
+        out.reserveCapacity(text.utf8.count)
+        for ch in text {
+            switch ch {
+            case "&": out += "&amp;"
+            case "<": out += "&lt;"
+            case ">": out += "&gt;"
+            case "\"": out += "&quot;"
+            default: out.append(ch)
+            }
+        }
+        return out
+    }
+
     private static func apply(_ regex: NSRegularExpression, _ code: String, _ full: NSRange,
                               _ storage: NSMutableAttributedString, _ color: PlatformColor) {
         regex.enumerateMatches(in: code, range: full) { m, _, _ in

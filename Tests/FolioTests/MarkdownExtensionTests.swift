@@ -4,7 +4,7 @@ import Testing
 
 @MainActor
 struct MarkdownExtensionTests {
-    @Test("Wikilinks resolve and create any recognized Markdown extension")
+    @Test("Wikilinks resolve any recognized Markdown extension without creating files")
     func wikilinks() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -23,12 +23,10 @@ struct MarkdownExtensionTests {
         #expect(store.resolve("Plan.v2")?.lastPathComponent == "Plan.v2.mkd")
         store.openWikilink("sub/Plan.markdown")
         #expect(store.content == "Sub note")
+
+        // Folio is read-only: unresolved wikilinks never create files on disk.
         store.openWikilink("Fresh.MARKDOWN")
-        #expect(store.selection?.lastPathComponent == "Fresh.MARKDOWN")
-        #expect(FileManager.default.fileExists(atPath: sub.appendingPathComponent("Fresh.MARKDOWN").path))
-        #expect(!FileManager.default.fileExists(atPath: sub.appendingPathComponent("Fresh.MARKDOWN.md").path))
-        #expect(try #require(store.createNote(named: "Named.mdown")).lastPathComponent == "Named.mdown")
-        #expect(try #require(store.createNote(named: "Named.mdown")).lastPathComponent == "Named 2.mdown")
-        #expect(try #require(store.createNote(named: "Default")).lastPathComponent == "Default.md")
+        #expect(store.selection?.lastPathComponent == "Plan.markdown")
+        #expect(!FileManager.default.fileExists(atPath: sub.appendingPathComponent("Fresh.MARKDOWN").path))
     }
 }

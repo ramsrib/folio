@@ -66,7 +66,7 @@ enum VaultResolver {
               let path = items.first(where: { $0.name == "file" })?.value,
               path.hasPrefix("/") else { return nil }
         let file = URL(fileURLWithPath: path).standardizedFileURL
-        guard VaultStore.mdExtensions.contains(file.pathExtension.lowercased()),
+        guard VaultStore.supportedExtensions.contains(file.pathExtension.lowercased()),
               FileManager.default.fileExists(atPath: file.path) else { return nil }
         return file
     }
