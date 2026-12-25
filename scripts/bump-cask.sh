@@ -59,7 +59,9 @@ V="${VERSION#v}"
   || { echo "error: $TAP has uncommitted changes" >&2; exit 1; }
 git -C "$TAP" pull --quiet --ff-only
 
-# The minimum macOS of the code at this tag.
+# The minimum macOS of the code at this tag. A draft published by hand gets
+# its tag on GitHub, so fetch it.
+git -C "$REPO_ROOT" fetch --quiet origin "refs/tags/$VERSION:refs/tags/$VERSION" 2>/dev/null || true
 MACOS_SYMBOL="$(git -C "$REPO_ROOT" show "$VERSION:scripts/package-app.sh" | macos_symbol)"
 current_macos() { sed -nE 's/^  depends_on macos: :(.*)$/\1/p' "$FILE"; }
 

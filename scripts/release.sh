@@ -64,27 +64,26 @@ release_state() { # tag -> published, draft, or nothing; fails if GitHub can't s
     --jq ".[] | select(.tagName == \"$1\") | if .isDraft then \"draft\" else \"published\" end"
 }
 
-# BUMP picks the version: the next patch/minor/major after the last tag. If
-# the last tag is published but the cask still points at an older version, a
-# previous release stopped short of the cask: finish that one instead.
+# The tag is pushed once the draft holds every file, so a last tag that isn't
+# published, or that the cask doesn't point at, is a release to finish first.
+if [[ -n "$LAST_TAG" && -z "${VERIFY:-}" ]] && [[ -z "$VERSION" || "$VERSION" == "$LAST_TAG" ]]; then
+  state="$(release_state "$LAST_TAG")"
+  CASK_VERSION="$(./scripts/bump-cask.sh --current)"
+  if [[ -z "$state" ]]; then
+    echo "error: tag $LAST_TAG has no GitHub release. Release it by hand from that tag" >&2
+    exit 1
+  elif [[ "$state" == draft || "$CASK_VERSION" != "${LAST_TAG#v}" ]]; then
+    echo "==> finishing $LAST_TAG (release: $state, cask: $CASK_VERSION)"
+    [[ "$state" == published ]] || gh release edit "$LAST_TAG" --draft=false
+    ./scripts/bump-cask.sh "$LAST_TAG"
+    exit 0
+  fi
+fi
+
+# BUMP picks the version: the next patch/minor/major after the last tag.
 if [[ -z "$VERSION" ]]; then
   [[ "$BUMP" =~ ^(patch|minor|major)$ ]] \
     || { echo "error: set BUMP=patch|minor|major or VERSION=v1.2.3" >&2; exit 1; }
-  # The tag is pushed once the draft holds every file, so a last tag that isn't
-  # published, or that the cask doesn't point at, is a release to finish first.
-  if [[ -n "$LAST_TAG" && -z "${VERIFY:-}" ]]; then
-    state="$(release_state "$LAST_TAG")"
-    CASK_VERSION="$(./scripts/bump-cask.sh --current)"
-    if [[ -z "$state" ]]; then
-      echo "error: tag $LAST_TAG has no GitHub release. Release it by hand from that tag" >&2
-      exit 1
-    elif [[ "$state" == draft || "$CASK_VERSION" != "${LAST_TAG#v}" ]]; then
-      echo "==> finishing $LAST_TAG (release: $state, cask: $CASK_VERSION)"
-      [[ "$state" == published ]] || gh release edit "$LAST_TAG" --draft=false
-      ./scripts/bump-cask.sh "$LAST_TAG"
-      exit 0
-    fi
-  fi
   IFS=. read -r lm ln lp <<< "${LAST_TAG:-v0.0.0}"; lm="${lm#v}"
   case "$BUMP" in
     patch) VERSION="v$lm.$ln.$((lp + 1))" ;;
@@ -183,6 +182,7 @@ fi
 # notarytool keychain profile. Key-first, because reading back a keychain profile
 # needs a GUI login session — store-credentials reports success in a headless
 # shell (CI, an agent, ssh) and then the item is nowhere to be found.
+NOTARY_KEY_PATH="${NOTARY_KEY_PATH:-}"
 NOTARY_KEY_PATH="${NOTARY_KEY_PATH/#\~/$HOME}"
 if [[ -f "${NOTARY_KEY_PATH:-}" && -n "${NOTARY_KEY_ID:-}" && -n "${NOTARY_ISSUER:-}" ]]; then
   NOTARY_AUTH=(--key "$NOTARY_KEY_PATH" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER")
