@@ -153,6 +153,11 @@ For contributors and anyone curious about the internals:
 
 Issues and pull requests are welcome.
 
+## Security
+
+Report a security problem privately, not in a public issue: see
+[SECURITY.md](SECURITY.md).
+
 ## License
 
 [MIT](LICENSE)

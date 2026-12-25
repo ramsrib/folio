@@ -17,7 +17,9 @@
 #      the artifacts still work, but downloaders hit Gatekeeper and must approve
 #      the app by hand in System Settings → Privacy & Security.
 #   4. Package: a .zip (ditto) and a .dmg (create-dmg, else hdiutil).
-#   5. Tag and publish the GitHub release with both artifacts attached.
+#   5. Upload both artifacts to a draft GitHub release, then tag and publish it,
+#      so nothing public is ever missing a file. A run that stopped in 5 or 6
+#      is finished by running it again.
 #   6. Bump the Homebrew cask to the dmg GitHub serves (scripts/bump-cask.sh).
 #
 # Env knobs: VERSION (e.g. v0.1.0) or BUMP (patch|minor|major) · DRAFT=1 ·
@@ -57,18 +59,31 @@ command -v gh >/dev/null || { echo "error: gh CLI required" >&2; exit 1; }
 git fetch --tags --quiet origin 2>/dev/null || true
 LAST_TAG="$(git tag -l 'v*' --sort=-v:refname | head -1)"
 
+release_state() { # tag -> published, draft, or nothing; fails if GitHub can't say
+  gh release list --limit 100 --json tagName,isDraft \
+    --jq ".[] | select(.tagName == \"$1\") | if .isDraft then \"draft\" else \"published\" end"
+}
+
 # BUMP picks the version: the next patch/minor/major after the last tag. If
 # the last tag is published but the cask still points at an older version, a
 # previous release stopped short of the cask: finish that one instead.
 if [[ -z "$VERSION" ]]; then
   [[ "$BUMP" =~ ^(patch|minor|major)$ ]] \
     || { echo "error: set BUMP=patch|minor|major or VERSION=v1.2.3" >&2; exit 1; }
-  CASK_VERSION="$(./scripts/bump-cask.sh --current)"
-  if [[ -n "$LAST_TAG" && -z "${VERIFY:-}" && "$CASK_VERSION" != "${LAST_TAG#v}" ]] \
-    && [[ "$(gh release view "$LAST_TAG" --json isDraft --jq .isDraft 2>/dev/null)" == false ]]; then
-    echo "==> $LAST_TAG is published but the cask is at $CASK_VERSION: finishing $LAST_TAG"
-    ./scripts/bump-cask.sh "$LAST_TAG"
-    exit 0
+  # The tag is pushed once the draft holds every file, so a last tag that isn't
+  # published, or that the cask doesn't point at, is a release to finish first.
+  if [[ -n "$LAST_TAG" && -z "${VERIFY:-}" ]]; then
+    state="$(release_state "$LAST_TAG")"
+    CASK_VERSION="$(./scripts/bump-cask.sh --current)"
+    if [[ -z "$state" ]]; then
+      echo "error: tag $LAST_TAG has no GitHub release. Release it by hand from that tag" >&2
+      exit 1
+    elif [[ "$state" == draft || "$CASK_VERSION" != "${LAST_TAG#v}" ]]; then
+      echo "==> finishing $LAST_TAG (release: $state, cask: $CASK_VERSION)"
+      [[ "$state" == published ]] || gh release edit "$LAST_TAG" --draft=false
+      ./scripts/bump-cask.sh "$LAST_TAG"
+      exit 0
+    fi
   fi
   IFS=. read -r lm ln lp <<< "${LAST_TAG:-v0.0.0}"; lm="${lm#v}"
   case "$BUMP" in
@@ -86,7 +101,8 @@ DMG="$OUT/$SLUG-$VERSION-$ARCH.dmg"
 [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
   || { echo "error: VERSION must look like v1.2.3 (got '$VERSION')" >&2; exit 1; }
 
-if git rev-parse "$VERSION" >/dev/null 2>&1 || gh release view "$VERSION" >/dev/null 2>&1; then
+state="$(release_state "$VERSION")"
+if git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null || [[ "$state" == published ]]; then
   echo "error: $VERSION already exists — releases are immutable; cut the next version" >&2
   exit 1
 fi
@@ -234,24 +250,26 @@ if [[ -n "${VERIFY:-}" ]]; then
   exit 0
 fi
 
-# 5. tag + release -----------------------------------------------------------
-echo "==> tagging $VERSION"
-git tag -a "$VERSION" -m "$APP_NAME $VERSION"
-git push origin "$VERSION"
+# 5. draft, tag, publish -------------------------------------------------------
+# Every file goes up to a draft first and the tag follows, so nothing public is
+# ever missing a file (published releases are immutable). A draft with no tag
+# is what a failed upload left behind: start it over.
+[[ "$state" != draft ]] || gh release delete "$VERSION" --yes
 
-echo "==> creating GitHub release $VERSION"
-GH_ARGS=(release create "$VERSION" "$ZIP" "$DMG" "$OUT/SHA256SUMS"
-  --title "$APP_NAME $VERSION"
-  --generate-notes)
-[[ -n "${DRAFT:-}" ]] && GH_ARGS+=(--draft)
-gh "${GH_ARGS[@]}"
-
-# 6. cask ----------------------------------------------------------------------
+echo "==> uploading $VERSION as a draft"
+gh release create "$VERSION" "$ZIP" "$DMG" "$OUT/SHA256SUMS" --draft \
+  --target "$(git rev-parse HEAD)" --title "$APP_NAME $VERSION" --generate-notes
 if [[ -n "${DRAFT:-}" ]]; then
-  echo "✓ released $APP_NAME $VERSION as a draft"
-  echo "  Publish the draft, then: ./scripts/bump-cask.sh $VERSION"
+  echo "✓ $APP_NAME $VERSION is a draft. Publish it, then: ./scripts/bump-cask.sh $VERSION"
   exit 0
 fi
+
+echo "==> tagging and publishing $VERSION"
+git tag -a "$VERSION" -m "$APP_NAME $VERSION"
+git push --quiet origin "$VERSION"
+gh release edit "$VERSION" --draft=false
+
+# 6. cask ----------------------------------------------------------------------
 ./scripts/bump-cask.sh "$VERSION"
 
 echo "✓ released $APP_NAME $VERSION (cask bumped)"

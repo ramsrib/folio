@@ -46,26 +46,29 @@ Mac).
    dmg is notarized and stapled too: the ticket must be on the artifact people
    download. `make release-verify` stops here and keeps both as a run artifact
    for 14 days (`gh run download <run-id>`).
-6. **Publish.** Tags, pushes the tag, and creates the GitHub release with both
-   artifacts and `--generate-notes`.
+6. **Publish.** Uploads both artifacts to a draft release, then pushes the
+   tag and publishes it, so nothing public is ever missing a file.
 7. **Cask.** `scripts/bump-cask.sh` sets `Casks/folio.rb` in the tap to the
    new version, the release's minimum macOS (`depends_on macos:`, read from
    `LSMinimumSystemVersion` at the tag) and the sha256 of the dmg GitHub serves (what brew downloads
    and verifies), then commits `folio: bump cask to X.Y.Z` and pushes.
 
-**A run that fails partway.** Before step 6 nothing is published: fix it and
-run `make release` again. If the release is published but the cask was not
-bumped, `make release` notices (the last tag is published, the cask points
-elsewhere) and only bumps the cask; `scripts/bump-cask.sh vX.Y.Z` does it by
-hand. Releases are immutable: to fix a bad release, cut the next patch version.
+**A run that fails partway** is finished by running `make release` again.
+Before the tag exists it starts over (deleting a draft a failed upload left);
+after that it publishes the draft or bumps the cask, whichever is missing.
+`scripts/bump-cask.sh vX.Y.Z` bumps the cask by hand. Releases are immutable
+once published, and `v*` tags can't be moved or deleted (a tag ruleset): to
+fix a bad release, cut the next patch version.
 
 **Run `make release-verify`** after setting or renewing any secret, or after
 changing the workflow or `scripts/release.sh`.
 
 ## Releasing from GitHub: secrets
 
-Set once from the Mac that holds the Developer ID key (done 2026-12-05 from
-mac-personal; the same certificate and notary key as abra and temple):
+They live in the `release` environment, which only `main` may deploy to, so a
+workflow on another branch can't read them. Set them from the Mac that holds
+the Developer ID key, with `gh secret set NAME --env release -R ramsrib/folio`
+(the same certificate and notary key as abra and temple):
 
 | Secret | Value |
 |---|---|
@@ -78,7 +81,7 @@ mac-personal; the same certificate and notary key as abra and temple):
 The workflow refuses to run, before building, until all six are set.
 
 **The Developer ID certificate expires 2027-02-01.** After renewing it,
-re-export and re-set the two `DEVELOPER_ID_P12*` secrets here and in every
+re-export and re-set the two `DEVELOPER_ID_P12*` secrets (`--env release`) here and in every
 other repo that releases with it (abra, temple, tarp), then run a verify. The
 export and the commands for the rest are in abra's `NOTES.md`, "Releasing from
 GitHub: secrets". The keychain export holds every identity; keep only the

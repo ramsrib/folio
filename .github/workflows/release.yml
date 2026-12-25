@@ -8,7 +8,9 @@
 # GitHub release → cask bump (scripts/bump-cask.sh). This file only gives it
 # what a releasing Mac has: the Developer ID identity, the notary key and a tap
 # checkout. REQUIRE_SIGNED=1 makes a missing signature or notarization fatal
-# instead of a warning. Secrets: RELEASE.md, "Releasing from GitHub".
+# instead of a warning. The secrets live in the `release` environment, which
+# only `main` may deploy to, so no other branch can read them (RELEASE.md,
+# "Releasing from GitHub: secrets").
 name: release
 
 on:
@@ -46,6 +48,7 @@ defaults:
 jobs:
   release:
     runs-on: xcode-27
+    environment: release
     timeout-minutes: 45
     steps:
       - name: Preflight
@@ -56,9 +59,9 @@ jobs:
           HAVE_TAP: ${{ secrets.TAP_DEPLOY_KEY != '' }}
         run: |
           [[ $REF == refs/heads/main ]] || { echo "::error::releases run from main, not $REF"; exit 1; }
-          [[ $HAVE_CERT == true ]] || { echo "::error::secrets DEVELOPER_ID_P12 and DEVELOPER_ID_P12_PASSWORD are not set"; exit 1; }
-          [[ $HAVE_NOTARY == true ]] || { echo "::error::secrets NOTARY_KEY_P8, NOTARY_KEY_ID and NOTARY_ISSUER are not all set"; exit 1; }
-          [[ $HAVE_TAP == true ]] || { echo "::error::secret TAP_DEPLOY_KEY (write deploy key on ramsrib/homebrew-tap) is not set"; exit 1; }
+          [[ $HAVE_CERT == true ]] || { echo "::error::secrets DEVELOPER_ID_P12 and DEVELOPER_ID_P12_PASSWORD are not set in the release environment"; exit 1; }
+          [[ $HAVE_NOTARY == true ]] || { echo "::error::secrets NOTARY_KEY_P8, NOTARY_KEY_ID and NOTARY_ISSUER are not all set in the release environment"; exit 1; }
+          [[ $HAVE_TAP == true ]] || { echo "::error::secret TAP_DEPLOY_KEY (write deploy key on ramsrib/homebrew-tap) is not set in the release environment"; exit 1; }
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
