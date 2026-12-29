@@ -52,6 +52,7 @@ struct WebNoteView: NSViewRepresentable {
     var onOpenCodeRef: (URL, Int?) -> Void
     var onCopyQuoteRef: (QuoteReference) -> Void
     var onLightboxChange: (Bool) -> Void = { _ in }
+    var onReload: () -> Void = {}
     var onConsumedScrollRequest: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
@@ -279,11 +280,24 @@ struct WebNoteView: NSViewRepresentable {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             shellLoaded = true
+            // Reset render/theme keys so a shell reload always re-applies theme,
+            // document DOM, and saved scroll offset.
+            lastRenderKey = ""
+            lastThemeKey = ""
+            lastFindKey = ""
+            lastNoteURL = nil
             syncIfNeeded()
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                      decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+            // Handle WebKit's right-click "Reload" by refreshing the vault + base shell
+            if navigationAction.navigationType == .reload {
+                decisionHandler(.cancel)
+                parent.onReload()
+                loadBaseShell(loadRemoteImages: parent.loadRemoteImages)
+                return
+            }
             // Allow the initial base-shell load
             if navigationAction.navigationType == .other,
                navigationAction.request.url?.scheme == "folio-asset" {

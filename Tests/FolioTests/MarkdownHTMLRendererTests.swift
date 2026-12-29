@@ -237,4 +237,38 @@ struct MarkdownHTMLRendererTests {
         #expect(!html.contains("<figcaption>image</figcaption>"))
         #expect(!html.contains("<figcaption>diagram.png</figcaption>"))
     }
+
+    @Test("Local image URLs include an mtime/size cache-buster that changes when the image is overwritten")
+    func localImageCacheBustingUpdatesOnOverwrite() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("folio-img-bust-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let imgURL = dir.appendingPathComponent("chart.png")
+        let noteURL = dir.appendingPathComponent("doc.md")
+        try Data([0x89, 0x50, 0x4E, 0x47, 0x01]).write(to: imgURL)
+        let md = "![Chart](chart.png)\n"
+        let opts = MarkdownHTMLRenderer.Options(loadRemoteImages: false, noteURL: noteURL, repoRoot: dir)
+
+        let first = MarkdownHTMLRenderer.render(md, options: opts).html
+        #expect(first.contains("folio-file://local/"))
+        #expect(first.contains("?v="))
+
+        // Overwrite with different content size (and future mtime) as an agent regenerating a chart does
+        try Data([0x89, 0x50, 0x4E, 0x47, 0x01, 0x02, 0x03, 0x04, 0x05]).write(to: imgURL)
+        let second = MarkdownHTMLRenderer.render(md, options: opts).html
+        #expect(second.contains("?v="))
+        #expect(first != second, "Overwriting a local image in place must produce a new cache-busted src URL")
+
+        // Symlinked images must hash the target's mtime/size, not the symlink inode itself
+        let targetURL = dir.appendingPathComponent("real-chart.png")
+        let linkURL = dir.appendingPathComponent("link-chart.png")
+        try Data([0x89, 0x50, 0x4E, 0x47, 0x01]).write(to: targetURL)
+        try FileManager.default.createSymbolicLink(at: linkURL, withDestinationURL: targetURL)
+        let linkMD = "![Linked](link-chart.png)\n"
+        let linkFirst = MarkdownHTMLRenderer.render(linkMD, options: opts).html
+        try Data([0x89, 0x50, 0x4E, 0x47, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06]).write(to: targetURL)
+        let linkSecond = MarkdownHTMLRenderer.render(linkMD, options: opts).html
+        #expect(linkFirst != linkSecond, "Overwriting a symlinked image target must bust the cache token")
+    }
 }

@@ -77,8 +77,16 @@ final class FolioLocalFileSchemeHandler: NSObject, WKURLSchemeHandler {
             return
         }
         let mime = FolioAssetSchemeHandler.mimeType(for: target)
-        let response = URLResponse(url: url, mimeType: mime,
-                                   expectedContentLength: data.count, textEncodingName: nil)
+        let response: URLResponse = HTTPURLResponse(
+            url: url,
+            statusCode: 200,
+            httpVersion: "HTTP/1.1",
+            headerFields: [
+                "Content-Type": mime,
+                "Content-Length": "\(data.count)",
+                "Cache-Control": "no-store, no-cache, must-revalidate",
+            ]
+        ) ?? URLResponse(url: url, mimeType: mime, expectedContentLength: data.count, textEncodingName: nil)
         urlSchemeTask.didReceive(response)
         urlSchemeTask.didReceive(data)
         urlSchemeTask.didFinish()

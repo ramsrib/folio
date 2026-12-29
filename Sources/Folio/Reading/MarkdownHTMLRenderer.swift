@@ -1095,6 +1095,14 @@ enum MarkdownHTMLRenderer {
                 comps.scheme = "folio-file"
                 comps.host = "local"
                 comps.path = url.path
+                // Bust WebKit's in-memory decoded image cache whenever an agent
+                // overwrites an image (or symlink target) in place with the same filename.
+                let freshURL = URL(fileURLWithPath: url.path).resolvingSymlinksInPath()
+                if let vals = try? freshURL.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]) {
+                    let mtimeMs = Int64(((vals.contentModificationDate?.timeIntervalSince1970 ?? 0) * 1000).rounded())
+                    let size = vals.fileSize ?? 0
+                    comps.queryItems = [URLQueryItem(name: "v", value: "\(mtimeMs)-\(size)")]
+                }
                 if let src = comps.string {
                     return "<img src=\"\(escapeAttr(src))\" alt=\"\(escapeAttr(alt))\">"
                 }

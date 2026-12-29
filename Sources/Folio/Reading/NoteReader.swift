@@ -54,7 +54,7 @@ struct NoteReader: View {
         } else {
             diffSig = "d:0"
         }
-        return "\(vault.selection?.path ?? "")|\(vault.content.count)|\(vault.content.hashValue)|\(settings.lineBreaks.rawValue)|\(settings.loadRemoteImages)|\(settings.showInlineTitle)|\(diffSig)|b:\(backlinkItems.count)"
+        return "\(vault.selection?.path ?? "")|\(vault.content.count)|\(vault.content.hashValue)|\(settings.lineBreaks.rawValue)|\(settings.loadRemoteImages)|\(settings.showInlineTitle)|\(diffSig)|b:\(backlinkItems.count)|r:\(vault.revision):\(vault.assetRevision)"
     }
 
     private var allowedRoots: [URL] {
@@ -93,6 +93,7 @@ struct NoteReader: View {
                     onOpenCodeRef: onOpenCodeRef,
                     onCopyQuoteRef: onCopyQuoteRef,
                     onLightboxChange: { ui.showImageLightbox = $0 },
+                    onReload: { vault.refresh() },
                     onConsumedScrollRequest: { [note = vault.selection, request = vault.scrollRequest] in
                         if vault.selection == note, vault.scrollRequest == request { vault.scrollRequest = nil }
                     }
@@ -115,9 +116,15 @@ struct NoteReader: View {
                 backlinks: backlinkItems
             )
             let result = MarkdownHTMLRenderer.render(vault.content, options: opts)
-            renderedHTML = result.html
-            hasMermaid = result.hasMermaid
-            renderKey = contentKey
+            // Key WebNoteView updates by rendered HTML output rather than revision
+            // counters so edits to unrelated notes/assets never reset scroll,
+            // text selection, find highlights, or an open image lightbox.
+            let nextKey = "\(vault.selection?.path ?? "")|\(result.html.count)|\(result.html.hashValue)"
+            if nextKey != renderKey {
+                renderedHTML = result.html
+                hasMermaid = result.hasMermaid
+                renderKey = nextKey
+            }
             let us = (ContinuousClock.now - t0).components.attoseconds / 1_000_000_000_000
             Logger(subsystem: "com.sriramb.folio", category: "perf")
                 .debug("html render: \(us)µs (\(result.headings.count) headings)")

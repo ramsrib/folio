@@ -455,7 +455,29 @@
       closeLightbox();
       clearFind();
       const preserveScroll = payload.preserveScroll ? window.scrollY : null;
+      // Preserve rendered image heights across in-place reloads so an updated
+      // `?v=` image above the viewport doesn't collapse to 0px and shift scroll.
+      const prevImgHeights = new Map();
+      if (preserveScroll !== null) {
+        root.querySelectorAll('img').forEach((img) => {
+          const base = (img.getAttribute('src') || '').split('?')[0];
+          const h = img.getBoundingClientRect().height;
+          if (base && h > 0) prevImgHeights.set(base, h);
+        });
+      }
       root.innerHTML = payload.html || '';
+      if (prevImgHeights.size > 0) {
+        root.querySelectorAll('img').forEach((img) => {
+          const base = (img.getAttribute('src') || '').split('?')[0];
+          const h = prevImgHeights.get(base);
+          if (h && !img.complete) {
+            img.style.minHeight = h + 'px';
+            const clearMin = () => { img.style.minHeight = ''; };
+            img.addEventListener('load', clearMin, { once: true });
+            img.addEventListener('error', clearMin, { once: true });
+          }
+        });
+      }
       wireInteractiveControls();
       layoutBlocks();
       if (payload.hasMermaid) renderMermaid();

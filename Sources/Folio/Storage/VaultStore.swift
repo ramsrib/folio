@@ -32,6 +32,9 @@ final class VaultStore: ObservableObject {
     @Published private(set) var canGoBack = false
     @Published private(set) var canGoForward = false
     @Published private(set) var revision = 0
+    /// Bumped when local image assets change on disk so open Markdown documents
+    /// re-render cache-busted `folio-file://` URLs without rescanning the repo.
+    @Published private(set) var assetRevision = 0
     @Published var sidebarRevealRequest: URL?
     @Published private(set) var git: GitRepoSnapshot = .nonRepo
     @Published private(set) var isScanning = false
@@ -47,6 +50,7 @@ final class VaultStore: ObservableObject {
     nonisolated static let mdExtensions: Set<String> = [defaultMarkdownExtension, "markdown", "mdown", "mkd"]
     nonisolated static let htmlExtensions: Set<String> = ["html", "htm"]
     nonisolated static let supportedExtensions: Set<String> = mdExtensions.union(htmlExtensions)
+    nonisolated static let assetExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "svg", "avif", "heic"]
     nonisolated private static let preferredMarkdownExtensions =
         [defaultMarkdownExtension] + mdExtensions.subtracting([defaultMarkdownExtension]).sorted()
 
@@ -625,17 +629,22 @@ final class VaultStore: ObservableObject {
 
         switch classify(events) {
         case .nothing:
-            break   // e.g. only attachment/tmp-file churn — the index doesn't care
+            break   // e.g. only unrelated tmp-file churn — neither index nor viewer cares
+        case .assetChanged:
+            assetRevision &+= 1
+            Self.perfLog.debug("watcher: local image asset changed → assetRevision \(self.assetRevision)")
         case .fullRescan(let reason):
             Self.perfLog.debug("watcher: \(events.count) events → full rescan (\(reason))")
+            assetRevision &+= 1
             refresh()
-        case .reindex(let urls):
+        case .reindex(let urls, let hasAssets):
             let t0 = ContinuousClock.now
             for url in urls { reindexNote(url) }
             if git.isGitRepo, let source {
                 git = source.gitSnapshot()
             }
             updateBacklinks()
+            if hasAssets { assetRevision &+= 1 }
             revision &+= 1
             Self.perfLog.debug("watcher: reindexed \(urls.count) note(s) in \((ContinuousClock.now - t0).ms)ms")
         }
@@ -643,7 +652,8 @@ final class VaultStore: ObservableObject {
 
     private enum WatcherAction {
         case nothing
-        case reindex(Set<URL>)
+        case assetChanged
+        case reindex(Set<URL>, hasAssets: Bool)
         case fullRescan(String)
     }
 
@@ -657,6 +667,7 @@ final class VaultStore: ObservableObject {
         let resolvedRoot = VaultRef(root)
         let prefixLength = resolvedRoot.path.hasSuffix("/") ? resolvedRoot.path.count : resolvedRoot.path.count + 1
         var changed: Set<URL> = []
+        var sawAssetChange = false
         let known = Dictionary(files.map { ($0.relativePath, $0.id) }, uniquingKeysWith: { a, _ in a })
         for event in events {
             if event.requiresRescan { return .fullRescan("watcher overflow or root change") }
@@ -671,8 +682,13 @@ final class VaultStore: ObservableObject {
             }
             if event.isDirectory { return .fullRescan("directory change") }
             guard event.isFile else { return .fullRescan("non-file event") }
+            let ext = (relative as NSString).pathExtension.lowercased()
+            if Self.assetExtensions.contains(ext) {
+                sawAssetChange = true
+                continue
+            }
             // Non-document files are absent from both the tree and the index.
-            guard Self.supportedExtensions.contains((relative as NSString).pathExtension.lowercased()) else { continue }
+            guard Self.supportedExtensions.contains(ext) else { continue }
             let exists = FileManager.default.fileExists(atPath: path)
             guard let url = known[relative] else {
                 return .fullRescan(exists ? "new note" : "unknown note event")
@@ -682,7 +698,8 @@ final class VaultStore: ObservableObject {
         }
         // Above ~16 notes a rescan is cheaper than 16 backlink-map splices.
         if changed.count > 16 { return .fullRescan("large batch (\(changed.count) notes)") }
-        return changed.isEmpty ? .nothing : .reindex(changed)
+        if !changed.isEmpty { return .reindex(changed, hasAssets: sawAssetChange) }
+        return sawAssetChange ? .assetChanged : .nothing
     }
 
     /// Re-index a single changed note in place — the targeted alternative to a

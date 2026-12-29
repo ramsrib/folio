@@ -64,4 +64,22 @@ struct VaultWatcherTests {
         }
         #expect(store.files.map(\.relativePath) == ["New.md", "Visible.md"])
     }
+
+    @Test("Editing a local image asset bumps assetRevision without rescanning the repo")
+    func imageAssetChangeBumpsAssetRevision() throws {
+        let fixture = try VaultFixture(["Visible.md": "![Chart](chart.png)"])
+        defer { fixture.remove() }
+        let store = fixture.store
+        let root = VaultRef(fixture.root).url
+        let img = root.appendingPathComponent("chart.png")
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: img)
+
+        let beforeRev = store.revision
+        let beforeAssetRev = store.assetRevision
+        store.drainWatcherEvents([
+            VaultEvent(path: img.path, flags: UInt32(kFSEventStreamEventFlagItemIsFile))
+        ])
+        #expect(store.assetRevision == beforeAssetRev + 1)
+        #expect(store.revision == beforeRev, "Image-only edits should not trigger a full note rescan")
+    }
 }
