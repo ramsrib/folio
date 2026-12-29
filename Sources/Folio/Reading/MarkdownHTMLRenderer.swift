@@ -162,10 +162,12 @@ enum MarkdownHTMLRenderer {
             metaParts.append("<span class=\"fm-fact fm-date\">Started \(escapeHTML(started))</span>")
         }
         let externalLinks = fm.externalLinks
-        if !externalLinks.isEmpty && externalLinks.count <= 2 {
-            for ext in externalLinks {
-                metaParts.append("<a class=\"fm-ext-link fm-ext-inline\" href=\"\(escapeAttr(ext.url))\">\(escapeHTML(ext.label))<svg class=\"fm-ext-arrow\" viewBox=\"0 0 12 12\" width=\"9\" height=\"9\" aria-hidden=\"true\"><path fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\" d=\"M3.5 8.5 L8.5 3.5 M4.25 3.5 H8.5 V7.75\"/></svg></a>")
-            }
+        // Keep at most 1 external link inline on the primary metadata row so the
+        // bar stays single-line in the default 740px reading column even after
+        // async Backlinks finish indexing; 2+ links sit on a quiet second row
+        // from the first frame.
+        if externalLinks.count == 1, let ext = externalLinks.first {
+            metaParts.append("<a class=\"fm-ext-link fm-ext-inline\" href=\"\(escapeAttr(ext.url))\">\(escapeHTML(ext.label))<svg class=\"fm-ext-arrow\" viewBox=\"0 0 12 12\" width=\"9\" height=\"9\" aria-hidden=\"true\"><path fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\" d=\"M3.5 8.5 L8.5 3.5 M4.25 3.5 H8.5 V7.75\"/></svg></a>")
         }
         if !metaParts.isEmpty {
             facts.append("<span class=\"fm-fact-list\">\(metaParts.joined(separator: "<span class=\"fm-sep\" aria-hidden=\"true\">·</span>"))</span>")
@@ -198,7 +200,7 @@ enum MarkdownHTMLRenderer {
             out += "</div>\n"
         }
 
-        if externalLinks.count > 2 {
+        if externalLinks.count >= 2 {
             let linksHTML = externalLinks.map { ext in
                 "<a class=\"fm-ext-link fm-ext-inline\" href=\"\(escapeAttr(ext.url))\">\(escapeHTML(ext.label))<svg class=\"fm-ext-arrow\" viewBox=\"0 0 12 12\" width=\"9\" height=\"9\" aria-hidden=\"true\"><path fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\" d=\"M3.5 8.5 L8.5 3.5 M4.25 3.5 H8.5 V7.75\"/></svg></a>"
             }.joined(separator: "<span class=\"fm-sep\" aria-hidden=\"true\">·</span>")

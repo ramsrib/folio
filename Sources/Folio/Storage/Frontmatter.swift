@@ -82,7 +82,7 @@ enum Frontmatter {
 
         /// Named external URLs (Linear, Notion, PRs, etc.) for one-click header pills.
         var externalLinks: [ExternalLink] {
-            var out: [ExternalLink] = []
+            var raw: [(key: String, label: String, url: String)] = []
             var seen: Set<String> = []
             for entry in entries {
                 let lower = entry.key.lowercased()
@@ -93,13 +93,60 @@ enum Frontmatter {
                 case .mapping: vals = []
                 }
                 for v in vals {
-                    guard v.hasPrefix("https://") || v.hasPrefix("http://"),
-                          seen.insert(v).inserted else { continue }
-                    let label = Self.label(forKey: lower, url: v)
-                    out.append(ExternalLink(label: label, url: v))
+                    let trimmed = v.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard trimmed.hasPrefix("https://") || trimmed.hasPrefix("http://") else { continue }
+                    let normalized: String
+                    if trimmed.hasSuffix("/"), !trimmed.contains("?"), !trimmed.contains("#") {
+                        normalized = String(trimmed.dropLast())
+                    } else {
+                        normalized = trimmed
+                    }
+                    guard seen.insert(normalized).inserted else { continue }
+                    let label = Self.label(forKey: lower, url: trimmed)
+                    raw.append((key: entry.key, label: label, url: trimmed))
                 }
             }
-            return out
+            // Disambiguate colliding generic labels (e.g. `notion_url` + `notion_appendix_url`
+            // both yielding "Notion") using any extra words from the YAML key.
+            var labelCounts: [String: Int] = [:]
+            for item in raw { labelCounts[item.label, default: 0] += 1 }
+            var usedLabels: Set<String> = []
+            return raw.map { item in
+                var base = item.label
+                if (labelCounts[item.label] ?? 0) > 1,
+                   let qual = Self.keyQualifier(forKey: item.key, baseLabel: item.label) {
+                    base = "\(item.label) (\(qual))"
+                }
+                var finalLabel = base
+                var suffix = 2
+                while !usedLabels.insert(finalLabel).inserted {
+                    finalLabel = "\(base) \(suffix)"
+                    suffix += 1
+                }
+                return ExternalLink(label: finalLabel, url: item.url)
+            }
+        }
+
+        private static func keyQualifier(forKey key: String, baseLabel: String) -> String? {
+            let baseWords = baseLabel.lowercased().split(separator: " ").map(String.init)
+            let noise = Set(["url", "urls", "link", "links", "page", "doc"] + baseWords)
+            // Split on separators and camelCase boundaries (e.g. `notionAppendixUrl` -> ["notion", "appendix", "url"]).
+            var tokens: [String] = []
+            var current = ""
+            for ch in key {
+                if ch == "_" || ch == "-" || ch == " " {
+                    if !current.isEmpty { tokens.append(current.lowercased()); current = "" }
+                } else if ch.isUppercase && !current.isEmpty && current.last?.isLowercase == true {
+                    tokens.append(current.lowercased())
+                    current = String(ch)
+                } else {
+                    current.append(ch)
+                }
+            }
+            if !current.isEmpty { tokens.append(current.lowercased()) }
+            let words = tokens.filter { !noise.contains($0) && !$0.isEmpty }
+            guard !words.isEmpty else { return nil }
+            return words.map(\.capitalized).joined(separator: " ")
         }
 
         private static func label(forKey key: String, url: String) -> String {

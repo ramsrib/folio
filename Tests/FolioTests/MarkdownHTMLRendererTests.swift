@@ -271,4 +271,44 @@ struct MarkdownHTMLRendererTests {
         let linkSecond = MarkdownHTMLRenderer.render(linkMD, options: opts).html
         #expect(linkFirst != linkSecond, "Overwriting a symlinked image target must bust the cache token")
     }
+
+    @Test("Multiple external links disambiguate colliding labels and render on their own quiet row")
+    func multipleExternalLinksDisambiguate() {
+        let md = """
+        ---
+        status: published
+        visibility: internal only
+        last_updated: 2026-12-28
+        notion_url: https://www.notion.so/Main-Doc-111
+        notion_appendix_url: https://www.notion.so/Appendix-Doc-222
+        ---
+
+        # Doc
+        """
+        let res = MarkdownHTMLRenderer.render(md)
+        #expect(res.frontmatter.externalLinks.map(\.label) == ["Notion", "Notion (Appendix)"])
+        #expect(res.html.contains("class=\"fm-links-row\""))
+        #expect(res.html.contains("Notion (Appendix)<svg"))
+
+        // Multi-word list keys should not repeat their own words as a qualifier,
+        // camelCase keys split cleanly, and trailing slashes inside query/fragment stay distinct.
+        let edgeMD = """
+        ---
+        source_urls:
+          - https://example.com/?p=/a/
+          - https://example.com/?p=/a
+        notionUrl: https://www.notion.so/One-1
+        notionAppendixUrl: https://www.notion.so/Two-2
+        ---
+
+        # Edge
+        """
+        let edgeRes = MarkdownHTMLRenderer.render(edgeMD)
+        #expect(edgeRes.frontmatter.externalLinks.map(\.label) == [
+            "Source Urls",
+            "Source Urls 2",
+            "Notion",
+            "Notion (Appendix)",
+        ])
+    }
 }

@@ -86,13 +86,14 @@ struct VisualLayoutTests {
     }
 
     private func makeHost(theme: AppTheme, markdown: String = sampleDoc,
-                          diff: MarkdownHTMLRenderer.DiffOverlay? = nil) async throws -> (NSWindow, WKWebView) {
+                          diff: MarkdownHTMLRenderer.DiffOverlay? = nil,
+                          width: CGFloat = 1020) async throws -> (NSWindow, WKWebView) {
         _ = NSApplication.shared
         let config = WKWebViewConfiguration()
         config.writingToolsBehavior = .none
         config.setURLSchemeHandler(FolioAssetSchemeHandler(), forURLScheme: "folio-asset")
 
-        let rect = NSRect(x: 0, y: 0, width: 1020, height: 760)
+        let rect = NSRect(x: 0, y: 0, width: width, height: 760)
         let webView = WKWebView(frame: rect, configuration: config)
         let window = NSWindow(contentRect: rect, styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = webView
@@ -276,6 +277,82 @@ struct VisualLayoutTests {
             "document.querySelectorAll('.folio-diff-added').length") as? Int)
         #expect(addedBlocks >= 1)
         try await saveSnapshot(webView, named: "paper-diff.png")
+    }
+
+    @Test("Masthead stays single-row with zero vertical jump when async backlinks arrive")
+    func mastheadStabilityWhenBacklinksArrive() async throws {
+        let singleLinkDoc = """
+        ---
+        slug: gateway-replacement
+        title: Gateway Replacement Proposal
+        status: published
+        visibility: internal only
+        last_updated: 2026-12-28
+        notion_url: https://www.notion.so/Main-Doc-111
+        owner: sri
+        team: infra
+        quarter: Q4
+        priority: P0
+        tags: [gateway, networking]
+        related:
+          - ../projects/gateway-poc/README.md
+          - ../projects/gateway-poc/architecture.md
+          - ../projects/gateway-poc/operational-baseline.md
+          - ../projects/gateway-poc/security-cve-audit.md
+        ---
+
+        # Gateway Replacement Proposal
+        """
+
+        let multiLinkDoc = singleLinkDoc.replacingOccurrences(
+            of: "notion_url: https://www.notion.so/Main-Doc-111",
+            with: "notion_url: https://www.notion.so/Main-Doc-111\nnotion_appendix_url: https://www.notion.so/Appendix-Doc-222"
+        )
+
+        let cases: [(String, String, CGFloat)] = [
+            ("single-link", singleLinkDoc, 1020),
+            ("multi-link", multiLinkDoc, 1020),
+            ("multi-link-700px", multiLinkDoc, 700),
+        ]
+        for (label, doc, width) in cases {
+            let (window, webView) = try await makeHost(theme: .dark, markdown: doc, width: width)
+            defer { window.orderOut(nil) }
+
+            func renderAndMeasure(backlinks: [MarkdownHTMLRenderer.BacklinkItem]) async throws -> (h1Top: Double, singleRow: Bool) {
+                let rendered = MarkdownHTMLRenderer.render(
+                    doc,
+                    options: .init(loadRemoteImages: false, backlinks: backlinks)
+                )
+                let payload: [String: Any] = ["html": rendered.html, "hasMermaid": false, "preserveScroll": true]
+                let jsonData = try JSONSerialization.data(withJSONObject: payload)
+                let json = try #require(String(data: jsonData, encoding: .utf8))
+                _ = try await webView.evaluateJavaScript("window.Folio.setDocument(\(json));")
+                try await Task.sleep(for: .milliseconds(50))
+                let res = try #require(try await webView.evaluateJavaScript("""
+                (() => {
+                  const h1Top = document.querySelector('#folio-root h1')?.getBoundingClientRect().top ?? 9999;
+                  const facts = document.querySelector('.fm-facts')?.getBoundingClientRect();
+                  const actions = document.querySelector('.fm-actions')?.getBoundingClientRect();
+                  const singleRow = !!(facts && actions && facts.right < actions.left && Math.abs(facts.top - actions.top) < 6);
+                  return { h1Top, singleRow };
+                })()
+                """) as? [String: Any])
+                return (
+                    h1Top: try #require(res["h1Top"] as? Double),
+                    singleRow: try #require(res["singleRow"] as? Bool)
+                )
+            }
+
+            let before = try await renderAndMeasure(backlinks: [])
+            let after = try await renderAndMeasure(backlinks: Self.sampleBacklinks)
+            if label == "multi-link" {
+                try await saveSnapshot(webView, named: "dark-masthead-multilink.png")
+            }
+            #expect(before.singleRow, "\(label): masthead wrapped before backlinks arrived")
+            #expect(after.singleRow, "\(label): masthead wrapped after backlinks arrived")
+            #expect(abs(before.h1Top - after.h1Top) < 1.0,
+                    "\(label): H1 shifted vertically from \(before.h1Top) to \(after.h1Top) when backlinks arrived")
+        }
     }
 
     private func snapshotSwiftUIView<V: View>(_ view: V, size: NSSize, theme: AppTheme,
