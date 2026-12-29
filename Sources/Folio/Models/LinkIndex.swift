@@ -2,8 +2,8 @@ import Foundation
 
 /// A note that links *to* the current note (an inbound link), with a snippet of
 /// the line it appears on.
-struct Backlink: Identifiable, Hashable {
-    struct ID: Hashable {
+struct Backlink: Identifiable, Hashable, Sendable {
+    struct ID: Hashable, Sendable {
         let source: URL
         let occurrence: Int
     }

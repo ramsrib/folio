@@ -25,7 +25,7 @@
   --font-mono: ui-monospace, "SF Mono", Menlo, Monaco, monospace;
   --font-size: 17px;
   --line-height: 1.62;
-  --column-width: 660px;
+  --column-width: 740px;
   --horizontal-pad: 32px;
 
   /* Syntax highlighting */
@@ -490,7 +490,7 @@ mark {
   height: auto;
 }
 
-/* Tables — break out cleanly for wide matrices, sticky first column, edge scroll fades */
+/* Tables — stay aligned to the unified reading column, sticky first column, edge scroll fades */
 .table-outer {
   position: relative;
   margin: 1.15em 0;
@@ -520,13 +520,16 @@ thead th {
   text-align: left;
   padding: 8px 12px;
   border-bottom: 1px solid var(--border);
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: break-word;
+  vertical-align: bottom;
 }
 
 tbody td {
   padding: 7px 12px;
   border-bottom: 1px solid var(--border);
   vertical-align: top;
+  overflow-wrap: break-word;
 }
 
 thead th:first-child,
@@ -534,8 +537,9 @@ tbody td:first-child {
   position: sticky;
   left: 0;
   z-index: 2;
-  min-width: 9.5em;
-  max-width: 18em;
+  min-width: 10em;
+  max-width: 15em;
+  overflow-wrap: anywhere;
 }
 
 thead th:first-child {
@@ -618,6 +622,72 @@ img {
   max-width: 100%;
   height: auto;
   border-radius: 6px;
+}
+
+figure.folio-figure {
+  margin: 1.25em 0;
+  padding: 0;
+}
+
+figure.folio-figure img {
+  display: block;
+  max-width: 100%;
+  max-height: 78vh;
+  width: auto;
+  height: auto;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+}
+
+figure.folio-figure figcaption {
+  margin-top: 7px;
+  font-family: var(--ui-font);
+  font-size: 13px;
+  line-height: 1.42;
+  color: var(--fg-secondary);
+  text-align: left;
+}
+
+#folio-root img.folio-zoomable {
+  cursor: zoom-in;
+}
+
+#folio-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 28px 36px;
+  background: rgba(12, 12, 14, 0.84);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  cursor: zoom-out;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+#folio-lightbox img {
+  max-width: 94vw;
+  max-height: 86vh;
+  width: auto;
+  height: auto;
+  border-radius: 8px;
+  background: var(--bg);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+  cursor: zoom-out;
+}
+
+#folio-lightbox .folio-lightbox-caption {
+  max-width: 80vw;
+  font-family: var(--ui-font);
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: rgba(255, 255, 255, 0.82);
+  text-align: center;
 }
 
 .remote-img-blocked {
@@ -773,8 +843,8 @@ img {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 5px 8px;
-  margin-top: 7px;
+  gap: 5px;
+  margin-top: 6px;
 }
 
 .fm-links-label {
@@ -786,7 +856,31 @@ img {
   margin-right: 2px;
 }
 
-.fm-ext-link,
+.fm-ext-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 4px;
+  margin: 0 -2px;
+  border-radius: 4px;
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  text-decoration: none;
+  transition: background 0.12s, color 0.12s;
+}
+
+.fm-ext-inline:hover {
+  background: var(--surface-strong);
+  text-decoration: none;
+}
+
+.fm-ext-arrow {
+  opacity: 0.78;
+  flex: none;
+}
+
 .fm-ref-chip {
   display: inline-flex;
   align-items: center;
@@ -802,11 +896,6 @@ img {
   transition: background 0.12s, border-color 0.12s, color 0.12s;
 }
 
-.fm-ext-link {
-  color: var(--accent);
-}
-
-.fm-ext-link:hover,
 .fm-ref-chip:hover {
   background: var(--surface-strong);
   color: var(--accent);
@@ -860,8 +949,7 @@ img {
 
 .fm-caret {
   display: inline-block;
-  font-size: 10px;
-  line-height: 1;
+  flex: none;
   opacity: 0.72;
   transition: transform 0.14s ease;
 }

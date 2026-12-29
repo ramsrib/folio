@@ -19,10 +19,14 @@ enum FolioDefaults: String, CaseIterable {
     case recentVaults = "recent_vaults"
     case recentsByVault = "recents_by_vault"
     case showInlineTitle = "show_inline_title"
+    case showSidebar = "show_sidebar"
+    case sidebarMode = "sidebar_mode"
+    case sidebarWidth = "sidebar_width"
     case tabsByVault = "tabs_by_vault"
     case theme
     case vaultBookmark = "vault_bookmark"
     case vaultPath = "vault_path"
+    case wideNotes = "wide_notes"
     case windowFramesByVault = "window_frames_by_vault"
 
     var key: String { "folio." + rawValue }

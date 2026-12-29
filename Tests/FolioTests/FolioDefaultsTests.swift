@@ -10,8 +10,9 @@ struct FolioDefaultsTests {
             "folio.expanded_by_vault", "folio.external_editor", "folio.font_smoothing", "folio.full_width",
             "folio.include_ignored_files", "folio.line_breaks", "folio.load_remote_images", "folio.open_vaults",
             "folio.preserve_line_breaks", "folio.readable_width", "folio.reading_font", "folio.recent_vaults",
-            "folio.recents_by_vault", "folio.show_inline_title", "folio.tabs_by_vault",
-            "folio.theme", "folio.vault_bookmark", "folio.vault_path", "folio.window_frames_by_vault",
+            "folio.recents_by_vault", "folio.show_inline_title", "folio.show_sidebar", "folio.sidebar_mode",
+            "folio.sidebar_width", "folio.tabs_by_vault",
+            "folio.theme", "folio.vault_bookmark", "folio.vault_path", "folio.wide_notes", "folio.window_frames_by_vault",
         ]
         let actual = FolioDefaults.allCases.map(\.key)
         #expect(Set(actual) == expected)
@@ -68,5 +69,36 @@ struct FolioDefaultsTests {
         defaults.removeObject(forKey: FolioDefaults.tabsByVault.key)
         FolioDefaults.migrate(in: defaults)
         #expect(defaults.object(forKey: FolioDefaults.tabsByVault.key) == nil)
+    }
+
+    @MainActor
+    @Test("Per-page wide layout toggles independently per document")
+    func perPageWideLayout() {
+        let prevWide = UserDefaults.standard.object(forKey: FolioDefaults.wideNotes.key)
+        let prevFull = UserDefaults.standard.object(forKey: FolioDefaults.fullWidth.key)
+        defer {
+            if let prevWide { UserDefaults.standard.set(prevWide, forKey: FolioDefaults.wideNotes.key) }
+            else { UserDefaults.standard.removeObject(forKey: FolioDefaults.wideNotes.key) }
+            if let prevFull { UserDefaults.standard.set(prevFull, forKey: FolioDefaults.fullWidth.key) }
+            else { UserDefaults.standard.removeObject(forKey: FolioDefaults.fullWidth.key) }
+        }
+
+        let settings = AppSettings()
+        settings.fullWidth = false
+        let docA = URL(fileURLWithPath: "/tmp/folio-test-a.md")
+        let docB = URL(fileURLWithPath: "/tmp/folio-test-b.md")
+        settings.wideNotes = []
+
+        #expect(!settings.isWide(for: docA))
+        #expect(settings.columnWidth(for: docA) == settings.readableWidth)
+
+        settings.toggleWide(for: docA)
+        #expect(settings.isWide(for: docA))
+        #expect(settings.columnWidth(for: docA) == .infinity)
+        #expect(!settings.isWide(for: docB))
+        #expect(settings.columnWidth(for: docB) == settings.readableWidth)
+
+        settings.toggleWide(for: docA)
+        #expect(!settings.isWide(for: docA))
     }
 }

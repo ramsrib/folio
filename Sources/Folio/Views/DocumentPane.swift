@@ -64,7 +64,11 @@ struct DocumentPane: View {
                     }
                     .onAppear { consumePendingFind() }
                     .onChange(of: ui.escapePulse) {
-                        if codePreview != nil { codePreview = nil }
+                        if ui.showImageLightbox {
+                            ui.showImageLightbox = false
+                            ui.closeLightboxPulse &+= 1
+                        }
+                        else if codePreview != nil { codePreview = nil }
                         else if find.active { find.close() }
                         else if ui.showDiff { ui.showDiff = false }
                     }
@@ -296,9 +300,9 @@ struct DocumentPane: View {
                     showToast(ref.text.isEmpty ? "Copied file reference" : "Copied quote with reference")
                 }
             )
-            .overlay(alignment: .topTrailing) {
+            .overlay(alignment: .trailing) {
                 if !isHTML {
-                    OutlineFloater().padding(.top, 14).padding(.trailing, 10)
+                    OutlineFloater().padding(.trailing, 10)
                 }
             }
         }

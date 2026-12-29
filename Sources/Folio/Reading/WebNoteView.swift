@@ -45,11 +45,13 @@ struct WebNoteView: NSViewRepresentable {
     let paletteShown: Bool
     let scrollRequest: Int?
     let copyReferencePulse: Int
+    let closeLightboxPulse: Int
     @ObservedObject var find: FindModel
 
     var onOpenLink: (URL) -> Bool
     var onOpenCodeRef: (URL, Int?) -> Void
     var onCopyQuoteRef: (QuoteReference) -> Void
+    var onLightboxChange: (Bool) -> Void = { _ in }
     var onConsumedScrollRequest: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
@@ -63,7 +65,7 @@ struct WebNoteView: NSViewRepresentable {
 
         let controller = config.userContentController
         let proxy = WeakScriptHandler(target: coord)
-        for name in ["folioCopy", "folioFindResult", "folioQuoteRef", "folioScroll"] {
+        for name in ["folioCopy", "folioFindResult", "folioQuoteRef", "folioScroll", "folioLightbox"] {
             controller.add(proxy, name: name)
         }
 
@@ -90,7 +92,8 @@ struct WebNoteView: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ webView: FolioWebView, coordinator: Coordinator) {
-        for name in ["folioCopy", "folioFindResult", "folioQuoteRef", "folioScroll"] {
+        coordinator.parent.onLightboxChange(false)
+        for name in ["folioCopy", "folioFindResult", "folioQuoteRef", "folioScroll", "folioLightbox"] {
             webView.configuration.userContentController.removeScriptMessageHandler(forName: name)
         }
         webView.navigationDelegate = nil
@@ -112,17 +115,20 @@ struct WebNoteView: NSViewRepresentable {
         private var lastFindKey = ""
         private var lastFindCurrent = -1
         private var lastCopyPulse = 0
+        private var lastCloseLightboxPulse = 0
         private var scrollOffsets: [URL: Double] = [:]
 
         init(parent: WebNoteView) {
             self.parent = parent
             self.lastCopyPulse = parent.copyReferencePulse
+            self.lastCloseLightboxPulse = parent.closeLightboxPulse
         }
 
         func loadBaseShell(loadRemoteImages: Bool) {
             guard let webView else { return }
             shellLoaded = false
             shellAllowsRemoteImages = loadRemoteImages
+            parent.onLightboxChange(false)
             let imgSrc = loadRemoteImages
                 ? "folio-file: data: https: http:"
                 : "folio-file: data:"
@@ -137,7 +143,6 @@ struct WebNoteView: NSViewRepresentable {
             </head>
             <body writingsuggestions="false" spellcheck="false">
             <div id="folio-shell"><article id="folio-root" writingsuggestions="false" spellcheck="false"></article></div>
-            <script src="folio-asset://web/mermaid.min.js"></script>
             <script src="folio-asset://web/folio.js"></script>
             </body>
             </html>
@@ -185,6 +190,12 @@ struct WebNoteView: NSViewRepresentable {
             if parent.copyReferencePulse != lastCopyPulse {
                 lastCopyPulse = parent.copyReferencePulse
                 callJS("window.Folio.extractQuoteReference();")
+            }
+
+            // 6. Dismiss image lightbox on Esc
+            if parent.closeLightboxPulse != lastCloseLightboxPulse {
+                lastCloseLightboxPulse = parent.closeLightboxPulse
+                callJS("window.Folio.closeLightbox();")
             }
         }
 
@@ -362,6 +373,9 @@ struct WebNoteView: NSViewRepresentable {
                 if let url = parent.noteURL, let y = dict["y"] as? Double {
                     scrollOffsets[url] = y
                 }
+            case "folioLightbox":
+                let open = dict["open"] as? Bool ?? false
+                parent.onLightboxChange(open)
             default:
                 break
             }

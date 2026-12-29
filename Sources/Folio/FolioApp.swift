@@ -71,7 +71,11 @@ struct FolioApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Windows, routing and the session all live in the coordinator. Created here
     /// so it exists before any scene body runs.
-    private static let sharedCoordinator = WindowCoordinator()
+    private static let sharedCoordinator: WindowCoordinator = {
+        let c = WindowCoordinator()
+        c.preferAsyncVaultLoad = true
+        return c
+    }()
     var coordinator: WindowCoordinator { Self.sharedCoordinator }
 
     func applicationDidFinishLaunching(_ notification: Notification) {

@@ -56,11 +56,13 @@ enum MarkdownHTMLRenderer {
         let (bodyWithoutFootnotes, footnotes) = extractFootnotes(from: fm.body)
         let doc = Document(parsing: bodyWithoutFootnotes)
         let lineStarts = computeLineStartOffsets(in: fm.body, baseOffset: fm.bodyCharOffset)
+        let sourceLines = splitCommonMarkLines(bodyWithoutFootnotes)
 
         var visitor = HTMLVisitor(
             options: options,
             bodyLineOffset: fm.bodyLineOffset,
             lineStarts: lineStarts,
+            sourceLines: sourceLines,
             footnoteOrder: footnotes.order
         )
         var out = ""
@@ -159,21 +161,30 @@ enum MarkdownHTMLRenderer {
         } else if let started = fm.started {
             metaParts.append("<span class=\"fm-fact fm-date\">Started \(escapeHTML(started))</span>")
         }
+        let externalLinks = fm.externalLinks
+        if !externalLinks.isEmpty && externalLinks.count <= 2 {
+            for ext in externalLinks {
+                metaParts.append("<a class=\"fm-ext-link fm-ext-inline\" href=\"\(escapeAttr(ext.url))\">\(escapeHTML(ext.label))<svg class=\"fm-ext-arrow\" viewBox=\"0 0 12 12\" width=\"9\" height=\"9\" aria-hidden=\"true\"><path fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\" d=\"M3.5 8.5 L8.5 3.5 M4.25 3.5 H8.5 V7.75\"/></svg></a>")
+            }
+        }
         if !metaParts.isEmpty {
             facts.append("<span class=\"fm-fact-list\">\(metaParts.joined(separator: "<span class=\"fm-sep\" aria-hidden=\"true\">·</span>"))</span>")
         }
 
+        let chevronSVG = "<svg class=\"fm-caret\" viewBox=\"0 0 12 12\" width=\"10\" height=\"10\" aria-hidden=\"true\"><path fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" d=\"M3 4.5 L6 7.5 L9 4.5\"/></svg>"
+        let downArrowSVG = "<svg class=\"fm-caret fm-down-arrow\" viewBox=\"0 0 12 12\" width=\"10\" height=\"10\" aria-hidden=\"true\"><path fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" d=\"M6 2.5 V9.5 M3.5 7 L6 9.5 L8.5 7\"/></svg>"
+
         var toggles: [String] = []
         let related = fm.relatedPaths
         if !related.isEmpty {
-            toggles.append("<button type=\"button\" class=\"fm-toggle\" data-toggle-panel=\"fm-panel-related\" aria-expanded=\"false\">Related <span class=\"fm-count\">\(related.count)</span><span class=\"fm-caret\">▾</span></button>")
+            toggles.append("<button type=\"button\" class=\"fm-toggle\" data-toggle-panel=\"fm-panel-related\" aria-expanded=\"false\">Related <span class=\"fm-count\">\(related.count)</span>\(chevronSVG)</button>")
         }
         if !options.backlinks.isEmpty {
             let n = options.backlinks.count
-            toggles.append("<a class=\"fm-toggle fm-backlinks-jump\" href=\"#folio-backlinks\">Backlinks <span class=\"fm-count\">\(n)</span><span class=\"fm-caret\">↓</span></a>")
+            toggles.append("<a class=\"fm-toggle fm-backlinks-jump\" href=\"#folio-backlinks\">Backlinks <span class=\"fm-count\">\(n)</span>\(downArrowSVG)</a>")
         }
         if !fm.entries.isEmpty {
-            toggles.append("<button type=\"button\" class=\"fm-toggle\" data-toggle-panel=\"fm-panel-props\" aria-expanded=\"false\">Properties <span class=\"fm-count\">\(fm.entries.count)</span><span class=\"fm-caret\">▾</span></button>")
+            toggles.append("<button type=\"button\" class=\"fm-toggle\" data-toggle-panel=\"fm-panel-props\" aria-expanded=\"false\">Properties <span class=\"fm-count\">\(fm.entries.count)</span>\(chevronSVG)</button>")
         }
 
         if !facts.isEmpty || !toggles.isEmpty {
@@ -187,12 +198,11 @@ enum MarkdownHTMLRenderer {
             out += "</div>\n"
         }
 
-        let externalLinks = fm.externalLinks
-        if !externalLinks.isEmpty {
+        if externalLinks.count > 2 {
             let linksHTML = externalLinks.map { ext in
-                "<a class=\"fm-ext-link\" href=\"\(escapeAttr(ext.url))\">\(escapeHTML(ext.label)) ↗</a>"
-            }.joined(separator: "\n")
-            out += "<div class=\"fm-links-row\"><span class=\"fm-links-label\">Links</span>\(linksHTML)</div>\n"
+                "<a class=\"fm-ext-link fm-ext-inline\" href=\"\(escapeAttr(ext.url))\">\(escapeHTML(ext.label))<svg class=\"fm-ext-arrow\" viewBox=\"0 0 12 12\" width=\"9\" height=\"9\" aria-hidden=\"true\"><path fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\" d=\"M3.5 8.5 L8.5 3.5 M4.25 3.5 H8.5 V7.75\"/></svg></a>"
+            }.joined(separator: "<span class=\"fm-sep\" aria-hidden=\"true\">·</span>")
+            out += "<div class=\"fm-links-row\">\(linksHTML)</div>\n"
         }
 
         // Collapsible related documents row (collapsed by default, flat & unified with LINKS)
@@ -377,7 +387,8 @@ enum MarkdownHTMLRenderer {
         for id in set.order {
             guard let text = set.definitions[id] else { continue }
             let doc = Document(parsing: text)
-            var sub = HTMLVisitor(options: options, bodyLineOffset: 0, lineStarts: [], footnoteOrder: [])
+            let subLines = splitCommonMarkLines(text)
+            var sub = HTMLVisitor(options: options, bodyLineOffset: 0, lineStarts: [], sourceLines: subLines, footnoteOrder: [])
             let inner = sub.renderDocument(doc)
             let safeID = escapeAttr(id)
             out += "<li id=\"fn-\(safeID)\">\(inner)<a class=\"fn-back\" href=\"#fnref-\(safeID)\">↩</a></li>\n"
@@ -429,6 +440,7 @@ enum MarkdownHTMLRenderer {
         let options: Options
         let bodyLineOffset: Int
         let lineStarts: [Int]
+        let sourceLines: [String]
         let footnoteOrder: [String]
         var usedSlugs: Set<String> = []
         var headings: [HeadingInfo] = []
@@ -490,6 +502,7 @@ enum MarkdownHTMLRenderer {
                 ),
                 bodyLineOffset: 0,
                 lineStarts: [],
+                sourceLines: MarkdownHTMLRenderer.splitCommonMarkLines(markdown),
                 footnoteOrder: []
             )
             var html = ""
@@ -603,7 +616,14 @@ enum MarkdownHTMLRenderer {
                 let subDoc = Document(parsing: deletedChunks[0])
                 let subChildren = Array(subDoc.children)
                 if subChildren.count == 1, let oldPara = subChildren.first as? Markdown.Paragraph {
-                    let oldInner = renderInlines(oldPara.children, preserveBreaks: shouldPreserveLineBreaks(in: oldPara))
+                    var oldVisitor = HTMLVisitor(
+                        options: options,
+                        bodyLineOffset: 0,
+                        lineStarts: [],
+                        sourceLines: MarkdownHTMLRenderer.splitCommonMarkLines(deletedChunks[0]),
+                        footnoteOrder: footnoteOrder
+                    )
+                    let oldInner = oldVisitor.renderInlines(oldPara.children, preserveBreaks: shouldPreserveLineBreaks(in: oldPara))
                     let newInner = renderInlines(para.children, preserveBreaks: shouldPreserveLineBreaks(in: para))
                     let (delHTML, insHTML) = diffRenderedInlines(oldHTML: oldInner, newHTML: newInner)
                     return """
@@ -630,10 +650,21 @@ enum MarkdownHTMLRenderer {
                 html = "<h\(heading.level) id=\"\(escapeAttr(slug))\" data-anchor=\"\(anchor)\"\(info.attrString)\(cls)>\(inner)</h\(heading.level)>\n"
 
             case let para as Markdown.Paragraph:
-                let preserve = shouldPreserveLineBreaks(in: para)
-                let inner = renderInlines(para.children, preserveBreaks: preserve)
-                let cls = info.diffClass.isEmpty ? "" : " class=\"\(info.diffClass.trimmingCharacters(in: .whitespaces))\""
-                html = "<p\(info.attrString)\(cls)>\(inner)</p>\n"
+                let paraChildren = Array(para.children)
+                if paraChildren.count == 1, let img = paraChildren.first as? Markdown.Image {
+                    let rendered = renderImage(img)
+                    let cls = "folio-figure\(info.diffClass)"
+                    if rendered.hasPrefix("<img "), let caption = Self.figureCaption(for: img) {
+                        html = "<figure\(info.attrString) class=\"\(cls)\">\(rendered)<figcaption>\(escapeHTML(caption))</figcaption></figure>\n"
+                    } else {
+                        html = "<figure\(info.attrString) class=\"\(cls)\">\(rendered)</figure>\n"
+                    }
+                } else {
+                    let preserve = shouldPreserveLineBreaks(in: para)
+                    let inner = renderInlines(para.children, preserveBreaks: preserve)
+                    let cls = info.diffClass.isEmpty ? "" : " class=\"\(info.diffClass.trimmingCharacters(in: .whitespaces))\""
+                    html = "<p\(info.attrString)\(cls)>\(inner)</p>\n"
+                }
 
             case let code as Markdown.CodeBlock:
                 html = renderCodeBlock(code, info: info)
@@ -912,7 +943,11 @@ enum MarkdownHTMLRenderer {
                 return "<strong>\(renderInlines(strong.children, preserveBreaks: preserveBreaks))</strong>"
 
             case let strike as Markdown.Strikethrough:
-                return "<del>\(renderInlines(strike.children, preserveBreaks: preserveBreaks))</del>"
+                let inner = renderInlines(strike.children, preserveBreaks: preserveBreaks)
+                if isDoubleTildeStrikethrough(strike) {
+                    return "<del>\(inner)</del>"
+                }
+                return "~\(inner)~"
 
             case let code as Markdown.InlineCode:
                 return renderInlineCode(code.code)
@@ -938,6 +973,27 @@ enum MarkdownHTMLRenderer {
             default:
                 return renderInlines(node.children, preserveBreaks: preserveBreaks)
             }
+        }
+
+        /// Only `~~text~~` renders as `<del>`; single-tilde pairs like `~$23k (~$276k/yr)`
+        /// are common approximations in technical docs and stay literal.
+        private func isDoubleTildeStrikethrough(_ strike: Markdown.Strikethrough) -> Bool {
+            guard let loc = strike.range?.lowerBound,
+                  loc.line >= 1, loc.line <= sourceLines.count,
+                  loc.column >= 1 else {
+                return true
+            }
+            let bytes = Array(sourceLines[loc.line - 1].utf8)
+            var idx = loc.column - 1
+            guard idx < bytes.count else { return true }
+            // In certain constructs (escaped \| in tables, multi-line links, indented
+            // continuations) cmark-gfm's byte column can lag behind the opening '~';
+            // advance to the next tilde run on the line and default to <del> if absent.
+            if bytes[idx] != 0x7E {
+                while idx < bytes.count && bytes[idx] != 0x7E { idx += 1 }
+                guard idx < bytes.count else { return true }
+            }
+            return idx + 1 < bytes.count && bytes[idx + 1] == 0x7E
         }
 
         /// Inline code span — upgrades to a clickable repo code reference if the
@@ -996,6 +1052,20 @@ enum MarkdownHTMLRenderer {
             return nil
         }
 
+        private static func figureCaption(for img: Markdown.Image) -> String? {
+            let raw = (img.title?.isEmpty == false ? img.title! : MarkdownHTMLRenderer.plainText(of: img))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !raw.isEmpty else { return nil }
+            let lower = raw.lowercased()
+            let generic: Set<String> = ["image", "img", "screenshot", "photo", "picture", "figure"]
+            if generic.contains(lower) { return nil }
+            if !lower.contains(" ") {
+                let imageExts = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".avif", ".heic"]
+                if imageExts.contains(where: { lower.hasSuffix($0) }) { return nil }
+            }
+            return raw
+        }
+
         private func renderImage(_ img: Markdown.Image) -> String {
             let source = (img.source ?? "").trimmingCharacters(in: .whitespaces)
             let alt = MarkdownHTMLRenderer.plainText(of: img)
@@ -1026,11 +1096,39 @@ enum MarkdownHTMLRenderer {
                 comps.host = "local"
                 comps.path = url.path
                 if let src = comps.string {
-                    return "<img src=\"\(escapeAttr(src))\" alt=\"\(escapeAttr(alt))\" loading=\"lazy\">"
+                    return "<img src=\"\(escapeAttr(src))\" alt=\"\(escapeAttr(alt))\">"
                 }
             }
             return "<span class=\"remote-img-blocked\">🖼 \(escapeHTML(alt.isEmpty ? source : alt))</span>"
         }
+    }
+
+    /// Split strictly on CommonMark line endings (`\r\n`, `\n`, `\r`) so U+2028 or
+    /// form feed never desyncs line indices from `cmark-gfm`'s 1-based `SourceLocation.line`.
+    nonisolated private static func splitCommonMarkLines(_ text: String) -> [String] {
+        var lines: [String] = []
+        let utf8 = text.utf8
+        var start = utf8.startIndex
+        var i = start
+        while i < utf8.endIndex {
+            let b = utf8[i]
+            if b == 0x0A { // \n
+                lines.append(String(decoding: utf8[start..<i], as: UTF8.self))
+                i = utf8.index(after: i)
+                start = i
+            } else if b == 0x0D { // \r or \r\n
+                lines.append(String(decoding: utf8[start..<i], as: UTF8.self))
+                i = utf8.index(after: i)
+                if i < utf8.endIndex && utf8[i] == 0x0A {
+                    i = utf8.index(after: i)
+                }
+                start = i
+            } else {
+                i = utf8.index(after: i)
+            }
+        }
+        lines.append(String(decoding: utf8[start..<utf8.endIndex], as: UTF8.self))
+        return lines
     }
 
     // MARK: - Inline Text Extensions (wikilinks, ==highlights==, #tags, [^footnotes])

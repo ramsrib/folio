@@ -29,7 +29,7 @@ struct OutlineFloater: View {
             }
         }
         .padding(10)
-        .frame(maxHeight: 460, alignment: .top)
+        .frame(maxHeight: 460, alignment: .center)
     }
 
     private var expanded: some View {
@@ -64,7 +64,7 @@ struct OutlineFloater: View {
         .background(settings.surfaceStyle, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.separator.opacity(0.6)))
         .shadow(color: .black.opacity(0.18), radius: 16, y: 6)
-        .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .topTrailing)))
+        .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .trailing)))
     }
 
     private func tickWidth(_ level: Int) -> CGFloat {

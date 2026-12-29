@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 enum GitFileStatus: String, Equatable, Sendable {
     case modified = "M"
@@ -86,14 +87,55 @@ enum GitRepoService {
             subPrefix = ""
         }
 
-        let branch = runGit(["rev-parse", "--abbrev-ref", "HEAD"], in: resolvedRoot)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        // Run the 4 independent read-only git queries concurrently (~3x faster launch).
+        struct GitResults: Sendable {
+            var branch: String?
+            var rawIgnored: String?
+            var rawStatus: String?
+            var rawWorktrees: String?
+        }
+        let locked = OSAllocatedUnfairLock(initialState: GitResults())
+        let group = DispatchGroup()
+        let queue = DispatchQueue.global(qos: .userInitiated)
+
+        group.enter()
+        queue.async {
+            let out = runGit(["rev-parse", "--abbrev-ref", "HEAD"], in: resolvedRoot)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            locked.withLock { $0.branch = out }
+            group.leave()
+        }
+
+        group.enter()
+        queue.async {
+            let out = runGit(["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"],
+                             in: resolvedRoot)
+            locked.withLock { $0.rawIgnored = out }
+            group.leave()
+        }
+
+        group.enter()
+        queue.async {
+            let out = runGit(["status", "--porcelain=v1", "-uall", "-z"], in: resolvedRoot)
+            locked.withLock { $0.rawStatus = out }
+            group.leave()
+        }
+
+        group.enter()
+        queue.async {
+            let out = runGit(["worktree", "list", "--porcelain"], in: resolvedRoot)
+            locked.withLock { $0.rawWorktrees = out }
+            group.leave()
+        }
+
+        group.wait()
+        let results = locked.withLock { $0 }
+        let branch = results.branch
 
         // 1. Gitignored paths (collapsed at directory boundaries — fast even on huge repos!)
         var ignoredFiles: Set<String> = []
         var ignoredDirs: Set<String> = []
-        if let rawIgnored = runGit(["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"],
-                                   in: resolvedRoot) {
+        if let rawIgnored = results.rawIgnored {
             for entry in rawIgnored.split(separator: "\0") {
                 let s = String(entry)
                 guard !s.isEmpty else { continue }
@@ -107,7 +149,7 @@ enum GitRepoService {
 
         // 2. Working-tree statuses (modified / added / untracked / renamed)
         var statuses: [String: GitFileStatus] = [:]
-        if let rawStatus = runGit(["status", "--porcelain=v1", "-uall", "-z"], in: resolvedRoot) {
+        if let rawStatus = results.rawStatus {
             let parts = rawStatus.split(separator: "\0", omittingEmptySubsequences: false).map(String.init)
             var i = 0
             while i < parts.count {
@@ -132,7 +174,7 @@ enum GitRepoService {
 
         // 3. Worktrees
         let worktrees = parseWorktrees(
-            runGit(["worktree", "list", "--porcelain"], in: resolvedRoot) ?? "",
+            results.rawWorktrees ?? "",
             currentRoot: resolvedRoot
         )
 

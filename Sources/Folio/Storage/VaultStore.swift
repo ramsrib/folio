@@ -34,6 +34,7 @@ final class VaultStore: ObservableObject {
     @Published private(set) var revision = 0
     @Published var sidebarRevealRequest: URL?
     @Published private(set) var git: GitRepoSnapshot = .nonRepo
+    @Published private(set) var isScanning = false
     @Published var includeIgnoredFiles: Bool = false
     private var dirtyFolderPaths: Set<String> = []
     private(set) var source: (any DocumentSource)?
@@ -64,11 +65,11 @@ final class VaultStore: ObservableObject {
     /// Dependency/build directories never worth scanning (so pointing a vault at a
     /// code project doesn't crawl node_modules and index package READMEs). Hidden
     /// dirs (.git, .build, .next, .venv, …) are already skipped via skipsHiddenFiles.
-    private static let ignoredDirs: Set<String> = [
+    nonisolated private static let ignoredDirs: Set<String> = [
         "node_modules", "vendor", "Pods", "bower_components", "__pycache__",
         "venv", "build", "dist", "out", "target", "DerivedData", "coverage",
     ]
-    private static func skipsEntry(_ name: String, isDirectory: Bool) -> Bool {
+    nonisolated private static func skipsEntry(_ name: String, isDirectory: Bool) -> Bool {
         name.hasPrefix(".") || (isDirectory && ignoredDirs.contains(name))
     }
 
@@ -98,9 +99,21 @@ final class VaultStore: ObservableObject {
     // Link index
     private var noteByName: [String: [URL]] = [:]     // lowercased basename -> urls
     private var backlinkMap: [URL: [Backlink]] = [:]  // target note -> inbound links
-    private enum LinkKind { case wikilink, localPath }
-    private typealias LinkRef = (kind: LinkKind, target: String, context: String)
-    private var linkCache: [URL: (mtime: Date, refs: [LinkRef], tags: [String])] = [:]  // mtime-keyed cache
+    private enum LinkKind: Sendable { case wikilink, localPath }
+    private struct LinkRef: Sendable {
+        let kind: LinkKind
+        let target: String
+        let context: String
+    }
+    private struct LinkCacheEntry: Sendable {
+        let mtime: Date
+        let refs: [LinkRef]
+        let tags: [String]
+    }
+    private var linkCache: [URL: LinkCacheEntry] = [:]  // mtime-keyed cache
+    private var backgroundRefreshTask: Task<Void, Never>?
+    private var refreshGeneration = 0
+    private var reindexedDuringBackground: Set<URL> = []
     @Published private(set) var tagsIndex: [String: [URL]] = [:]   // tag -> notes
 
     var allTags: [(tag: String, count: Int)] {
@@ -115,16 +128,17 @@ final class VaultStore: ObservableObject {
         return files.filter { urls.contains($0.url) }
     }
 
-    private static let wikiRegex = try! NSRegularExpression(pattern: "\\[\\[([^\\]]+)\\]\\]")
-    private static let mdLinkRegex = try! NSRegularExpression(pattern: "(?<!!)\\[[^\\]\\n]+\\]\\(([^)\\s\\n]+)")
+    nonisolated private static let wikiRegex = try! NSRegularExpression(pattern: "\\[\\[([^\\]]+)\\]\\]")
+    nonisolated private static let mdLinkRegex = try! NSRegularExpression(pattern: "(?<!!)\\[[^\\]\\n]+\\]\\(([^)\\s\\n]+)")
 
     /// - Parameter vault: the vault this window holds. `nil` means "whatever was
     ///   last open" — the launch case, and what a plain ⌘N gets.
     /// The vault this store was created for, loaded by `start()`.
     private let requestedVault: URL?
 
-    init(vault: URL? = nil) {
+    init(vault: URL? = nil, includeIgnoredFiles: Bool = false) {
         requestedVault = vault
+        self.includeIgnoredFiles = includeIgnoredFiles
         FolioDefaults.migrate()
         recentVaults = VaultResolver.recentVaultURLs
     }
@@ -147,6 +161,29 @@ final class VaultStore: ObservableObject {
         #endif
     }
 
+    /// Fast interactive launch path for real macOS windows: restores the saved
+    /// tabs and active document synchronously (<2ms) so the first frame paints
+    /// real content immediately, then loads git status, folder tree, and link/tag
+    /// indexes off the main thread.
+    func startInteractive() {
+        guard vaultURL == nil else { return }
+        if let requestedVault, FileManager.default.fileExists(atPath: requestedVault.path) {
+            setVaultInteractive(requestedVault)
+            return
+        }
+        #if !os(macOS)
+        restoreVault()
+        #endif
+    }
+
+    /// Give a vault-less window its vault using the non-blocking interactive path.
+    func adoptInteractive(_ url: URL) {
+        #if os(macOS)
+        precondition(vaultURL == nil, "a window never swaps its vault; open a window instead")
+        #endif
+        setVaultInteractive(url)
+    }
+
     /// Give a vault-less window its vault. On macOS a window never swaps vaults —
     /// opening another vault opens a window — so this is the only legitimate way
     /// for a window to acquire one after birth.
@@ -155,6 +192,204 @@ final class VaultStore: ObservableObject {
         precondition(vaultURL == nil, "a window never swaps its vault; open a window instead")
         #endif
         setVault(url)
+    }
+
+    @discardableResult
+    func setVaultInteractive(_ url: URL) -> Bool {
+        let previous = vaultURL
+        if let previous { VaultSession.closed(VaultRef(previous)) }
+        backgroundRefreshTask?.cancel()
+        backgroundRefreshTask = nil
+        vaultURL = url
+        source = LocalRepoSource(rootURL: url)
+        VaultSession.opened(VaultRef(url))
+        UserDefaults.standard.set(url.path, forKey: FolioDefaults.vaultPath.key)
+        addRecent(url)
+        selection = nil; content = ""; loadedURL = nil; noteReadIssue = nil
+        lastKnownContent = [:]; lastViewedSnapshot = [:]; contentCacheOrder = [:]; adHocFiles = []
+        outline = []; backlinks = []; openTabs = []
+        recentFiles = []
+        backStack = []; forwardStack = []; updateHistoryFlags()
+        restoreSessionFast()
+        startWatching()
+        refreshInBackground()
+        return true
+    }
+
+    private func rebasedToVaultRoot(_ url: URL, root: URL) -> URL {
+        let std = url.standardizedFileURL
+        let rootPrefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
+        if std.path.hasPrefix(rootPrefix) { return std }
+        let resolvedRoot = VaultRef(root).path
+        let resolvedRootPrefix = resolvedRoot.hasSuffix("/") ? resolvedRoot : resolvedRoot + "/"
+        let resolvedURL = VaultRef(std).path
+        if resolvedURL.hasPrefix(resolvedRootPrefix) {
+            let rel = String(resolvedURL.dropFirst(resolvedRootPrefix.count))
+            return root.appendingPathComponent(rel).standardizedFileURL
+        }
+        return std
+    }
+
+    private func restoreSessionFast() {
+        guard let root = vaultURL else { return }
+        let key = VaultRef(root).path
+        let fm = FileManager.default
+        func existingURL(_ path: String) -> URL? {
+            let raw = URL(fileURLWithPath: path)
+            guard Self.supportedExtensions.contains(raw.pathExtension.lowercased()),
+                  fm.fileExists(atPath: raw.path) else { return nil }
+            let u = rebasedToVaultRoot(raw, root: root)
+            return fm.fileExists(atPath: u.path) ? u : raw.standardizedFileURL
+        }
+
+        let savedTabs: [String] = restoreSessionValue(.tabsByVault, root: root, key: key) ?? []
+        var seenTabs: Set<String> = []
+        let restoredTabs = savedTabs.compactMap(existingURL).filter { seenTabs.insert(VaultRef($0).path).inserted }
+        openTabs = restoredTabs
+        // Mark existing restored tabs as present until the background scan finishes
+        // so tabs never briefly flash struck-through on launch.
+        for u in restoredTabs { fileIDs.insert(u) }
+
+        let savedRecents: [String] = restoreSessionValue(.recentsByVault, root: root, key: key) ?? []
+        var seenRecents: Set<String> = []
+        recentFiles = savedRecents.compactMap(existingURL).filter { seenRecents.insert(VaultRef($0).path).inserted }
+
+        let activePath: String? = restoreSessionValue(.activeByVault, root: root, key: key)
+        if let active = activePath.flatMap(existingURL) {
+            fileIDs.insert(active)
+            select(active)
+        } else if let first = openTabs.first {
+            select(first)
+        }
+    }
+
+    /// Reconcile fast-restored or pre-scan CLI paths once the indexed file list arrives:
+    /// remap alias/symlink spellings onto canonical indexed URLs, deduplicate tabs, and
+    /// promote existing non-indexed (gitignored/hidden) files to `adHocFiles`.
+    private func reconcileRestoredPaths(with sortedFiles: [MarkdownFile]) {
+        let byPath = Dictionary(sortedFiles.map { ($0.id.path, $0.id) }, uniquingKeysWith: { a, _ in a })
+        let byResolved = Dictionary(sortedFiles.map { (VaultRef($0.id).path, $0.id) }, uniquingKeysWith: { a, _ in a })
+        let fm = FileManager.default
+
+        func canonicalize(_ url: URL) -> URL {
+            if let exact = byPath[url.path] { return exact }
+            if let viaReal = byResolved[VaultRef(url).path] { return viaReal }
+            if fm.fileExists(atPath: url.path) {
+                adHocFiles.insert(url)
+            }
+            return url
+        }
+
+        func dedupe(_ urls: [URL]) -> [URL] {
+            var seen: Set<URL> = []
+            var out: [URL] = []
+            for u in urls {
+                let c = canonicalize(u)
+                if seen.insert(c).inserted { out.append(c) }
+            }
+            return out
+        }
+
+        func remapCache<T>(_ dict: [URL: T]) -> [URL: T] {
+            var out: [URL: T] = [:]
+            out.reserveCapacity(dict.count)
+            for (k, v) in dict {
+                let c = canonicalize(k)
+                if out[c] == nil || k == c { out[c] = v }
+            }
+            return out
+        }
+
+        let newTabs = dedupe(openTabs)
+        if newTabs != openTabs { openTabs = newTabs }
+        let newRecents = dedupe(recentFiles)
+        if newRecents != recentFiles { recentFiles = newRecents }
+        backStack = backStack.map(canonicalize)
+        forwardStack = forwardStack.map(canonicalize)
+        lastKnownContent = remapCache(lastKnownContent)
+        lastViewedSnapshot = remapCache(lastViewedSnapshot)
+        contentCacheOrder = remapCache(contentCacheOrder)
+
+        if let sel = selection {
+            let c = canonicalize(sel)
+            if c != sel { selection = c }
+        }
+        if let loaded = loadedURL {
+            loadedURL = canonicalize(loaded)
+        }
+    }
+
+    private func refreshInBackground() {
+        guard let root = vaultURL else { return }
+        refreshGeneration &+= 1
+        let gen = refreshGeneration
+        let includeIgnored = includeIgnoredFiles
+        let existingCache = linkCache
+        reindexedDuringBackground = []
+        isScanning = true
+        let t0 = ContinuousClock.now
+
+        backgroundRefreshTask?.cancel()
+        backgroundRefreshTask = Task.detached(priority: .userInitiated) { [weak self] in
+            // Stage 1: parallel git snapshot + recursive directory walk off-main (~45ms).
+            let snapshot = GitRepoService.loadSnapshot(for: root)
+            if Task.isCancelled { return }
+            var flat: [MarkdownFile] = []
+            let scannedTree = VaultStore.scanTree(root, root: root, git: snapshot,
+                                                  includeIgnoredFiles: includeIgnored, flat: &flat)
+            let sortedFiles = flat.sorted {
+                $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending
+            }
+            if Task.isCancelled { return }
+            let tTree = ContinuousClock.now
+
+            await MainActor.run { [weak self] in
+                guard let self, self.refreshGeneration == gen, self.vaultURL == root else { return }
+                self.git = snapshot
+                self.tree = scannedTree
+                self.files = sortedFiles
+                self.adHocFiles.subtract(self.fileIDs)
+                self.reconcileRestoredPaths(with: sortedFiles)
+                self.rebuildDirtyFolders(root: root)
+                self.isScanning = false
+                self.reconcileOpenNote()
+                self.revision &+= 1
+            }
+
+            // Stage 2: read & parse all Markdown files for backlinks/tags off-main.
+            var newCache: [URL: LinkCacheEntry] = [:]
+            newCache.reserveCapacity(sortedFiles.count)
+            for f in sortedFiles where VaultStore.isMarkdown(f.url) {
+                if Task.isCancelled { return }
+                let mtime = (try? f.url.resourceValues(forKeys: [.contentModificationDateKey])
+                    .contentModificationDate) ?? .distantPast
+                if let cached = existingCache[f.url], cached.mtime == mtime {
+                    newCache[f.url] = cached
+                } else {
+                    let info = VaultStore.extractLinkInfo(f.url)
+                    newCache[f.url] = LinkCacheEntry(mtime: mtime, refs: info.refs, tags: info.tags)
+                }
+            }
+            if Task.isCancelled { return }
+            let tIndex = ContinuousClock.now
+
+            await MainActor.run { [weak self] in
+                guard let self, self.refreshGeneration == gen, self.vaultURL == root else { return }
+                // Preserve any fresher per-note reindex that landed while Stage 2 was scanning.
+                for touched in self.reindexedDuringBackground {
+                    if let fresher = self.linkCache[touched] {
+                        newCache[touched] = fresher
+                    }
+                }
+                self.reindexedDuringBackground = []
+                self.linkCache = newCache
+                self.applyLinkIndexFromCache()
+                self.updateBacklinks()
+                let treeMs = (tTree - t0).ms, indexMs = (tIndex - tTree).ms
+                let totalMs = (ContinuousClock.now - t0).ms
+                Self.perfLog.debug("background refresh: \(totalMs)ms (tree \(treeMs)ms, index \(indexMs)ms, \(sortedFiles.count) files)")
+            }
+        }
     }
 
     @discardableResult
@@ -463,8 +698,9 @@ final class VaultStore: ObservableObject {
             if url == selection { reconcileOpenNote() }
             return   // duplicate/echoed event — content already indexed
         }
-        let info = extractInfo(url)
-        linkCache[url] = (mtime, info.refs, info.tags)
+        let info = Self.extractLinkInfo(url)
+        linkCache[url] = LinkCacheEntry(mtime: mtime, refs: info.refs, tags: info.tags)
+        reindexedDuringBackground.insert(url)
 
         let name = (url.lastPathComponent as NSString).deletingPathExtension
         for (target, links) in backlinkMap {
@@ -498,11 +734,16 @@ final class VaultStore: ObservableObject {
     private static let log = Logger(subsystem: "com.sriramb.folio", category: "vault")
 
     func refresh() {
+        backgroundRefreshTask?.cancel()
+        backgroundRefreshTask = nil
+        refreshGeneration &+= 1
+        reindexedDuringBackground = []
+        isScanning = false
         guard let root = vaultURL else { tree = []; files = []; git = .nonRepo; dirtyFolderPaths = []; return }
         let t0 = ContinuousClock.now
         git = source?.gitSnapshot() ?? GitRepoService.loadSnapshot(for: root)
         var flat: [MarkdownFile] = []
-        tree = buildTree(root, root: root, flat: &flat)
+        tree = Self.scanTree(root, root: root, git: git, includeIgnoredFiles: includeIgnoredFiles, flat: &flat)
         files = flat.sorted {
             $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending
         }
@@ -672,7 +913,13 @@ final class VaultStore: ObservableObject {
 
     var isSelectionMissing: Bool { selection.map(isMissing) ?? false }
 
-    private func buildTree(_ dir: URL, root: URL, flat: inout [MarkdownFile]) -> [VaultNode] {
+    nonisolated private static func scanTree(
+        _ dir: URL,
+        root: URL,
+        git: GitRepoSnapshot,
+        includeIgnoredFiles: Bool,
+        flat: inout [MarkdownFile]
+    ) -> [VaultNode] {
         let fm = FileManager.default
         // Foundation won't enumerate a symlink itself. Keep the vault's original
         // path in the index after listing the root through its resolved path.
@@ -695,7 +942,7 @@ final class VaultStore: ObservableObject {
                 if git.isIgnored(relativePath: rel, isDirectory: isDir) { continue }
             }
             if isDir {
-                let children = buildTree(url, root: root, flat: &flat)
+                let children = scanTree(url, root: root, git: git, includeIgnoredFiles: includeIgnoredFiles, flat: &flat)
                 if !children.isEmpty {
                     nodes.append(VaultNode(id: url, name: url.lastPathComponent,
                                            isDirectory: true, children: children))
@@ -716,30 +963,33 @@ final class VaultStore: ObservableObject {
     /// Incremental link index: only re-reads files whose modification date
     /// changed since last scan; unchanged files reuse cached wikilink refs.
     private func rebuildLinkIndex() {
+        for f in files where Self.isMarkdown(f.url) {
+            let mtime = (try? f.url.resourceValues(forKeys: [.contentModificationDateKey])
+                .contentModificationDate) ?? .distantPast
+            if let cached = linkCache[f.url], cached.mtime == mtime { continue }
+            let info = Self.extractLinkInfo(f.url)
+            linkCache[f.url] = LinkCacheEntry(mtime: mtime, refs: info.refs, tags: info.tags)
+        }
+        linkCache = linkCache.filter { fileIDs.contains($0.key) }   // drop deleted files
+        applyLinkIndexFromCache()
+    }
+
+    private func applyLinkIndexFromCache() {
         noteByName = [:]
         backlinkMap = [:]
         for f in files where Self.isMarkdown(f.url) { noteByName[f.name.lowercased(), default: []].append(f.url) }
 
         var tags: [String: [URL]] = [:]
         for f in files where Self.isMarkdown(f.url) {
-            let mtime = (try? f.url.resourceValues(forKeys: [.contentModificationDateKey])
-                .contentModificationDate) ?? .distantPast
-            let info: (refs: [LinkRef], tags: [String])
-            if let cached = linkCache[f.url], cached.mtime == mtime {
-                info = (cached.refs, cached.tags)
-            } else {
-                info = extractInfo(f.url)
-                linkCache[f.url] = (mtime, info.refs, info.tags)
-            }
-            for (occurrence, ref) in info.refs.enumerated() {
+            guard let entry = linkCache[f.url] else { continue }
+            for (occurrence, ref) in entry.refs.enumerated() {
                 guard let dest = resolveLinkRef(ref, from: f.url), dest != f.url else { continue }
                 backlinkMap[dest, default: []].append(
                     Backlink(source: f.url, sourceName: f.name, context: ref.context, occurrence: occurrence))
             }
-            for tag in info.tags { tags[tag, default: []].append(f.url) }
+            for tag in entry.tags { tags[tag, default: []].append(f.url) }
         }
         tagsIndex = tags
-        linkCache = linkCache.filter { fileIDs.contains($0.key) }   // drop deleted files
     }
 
     private func resolveLinkRef(_ ref: LinkRef, from source: URL) -> URL? {
@@ -760,7 +1010,7 @@ final class VaultStore: ObservableObject {
         }
     }
 
-    private func extractInfo(_ url: URL) -> (refs: [LinkRef], tags: [String]) {
+    nonisolated private static func extractLinkInfo(_ url: URL) -> (refs: [LinkRef], tags: [String]) {
         guard let text = try? String(contentsOf: url, encoding: .utf8) else { return ([], []) }
         let ns = text as NSString
         let full = NSRange(location: 0, length: ns.length)
@@ -769,7 +1019,7 @@ final class VaultStore: ObservableObject {
 
         // 1. YAML frontmatter `related:` entries
         for rel in Frontmatter.relatedPaths(in: text) {
-            refs.append((kind: .localPath, target: rel, context: "related: \(rel)"))
+            refs.append(LinkRef(kind: .localPath, target: rel, context: "related: \(rel)"))
         }
 
         // 2. Standard relative Markdown links `[text](path.md)` (outside code/frontmatter)
@@ -777,7 +1027,7 @@ final class VaultStore: ObservableObject {
             guard let m, !CodeRanges.overlaps(m.range, excluded) else { return }
             let target = ns.substring(with: m.range(at: 1))
             guard !target.hasPrefix("#"), !target.contains("://") else { return }
-            refs.append((
+            refs.append(LinkRef(
                 kind: .localPath,
                 target: target,
                 context: ns.substring(with: ns.lineRange(for: m.range))
@@ -787,7 +1037,7 @@ final class VaultStore: ObservableObject {
         // 3. Passive `[[wikilinks]]` (outside code/frontmatter)
         Self.wikiRegex.enumerateMatches(in: text, range: full) { m, _, _ in
             guard let m, !CodeRanges.overlaps(m.range, excluded) else { return }
-            refs.append((
+            refs.append(LinkRef(
                 kind: .wikilink,
                 target: ns.substring(with: m.range(at: 1)),
                 context: ns.substring(with: ns.lineRange(for: m.range))
@@ -1098,17 +1348,22 @@ final class VaultStore: ObservableObject {
     /// wikilinks). Already-open notes activate their tab either way (no duplicate).
     @discardableResult
     private func selectResolved(_ url: URL, inNewTab: Bool = true) -> Bool {
-        if files.contains(where: { $0.id == url }) { select(url, inNewTab: inNewTab); return true }
-        let resolved = VaultRef(url).path
+        let candidate = vaultURL.map { rebasedToVaultRoot(url, root: $0) } ?? url.standardizedFileURL
+        if files.contains(where: { $0.id == candidate }) { select(candidate, inNewTab: inNewTab); return true }
+        let resolved = VaultRef(candidate).path
         if let match = files.first(where: { VaultRef($0.id).path == resolved }) {
             select(match.id, inNewTab: inNewTab); return true
         }
+        // Check already-open tabs (e.g. fast-restored before background scan landed)
+        if let existingTab = openTabs.first(where: { VaultRef($0).path == resolved }) {
+            select(existingTab, inNewTab: inNewTab); return true
+        }
         // On-demand open for a gitignored or hidden Markdown/HTML file inside
         // the repo (e.g. `folio tmp/review/report.md` or `.claude/plan.md`).
-        if Self.supportedExtensions.contains(url.pathExtension.lowercased()),
-           FileManager.default.fileExists(atPath: url.path) {
-            adHocFiles.insert(url)
-            select(url, inNewTab: inNewTab)
+        if Self.supportedExtensions.contains(candidate.pathExtension.lowercased()),
+           FileManager.default.fileExists(atPath: candidate.path) {
+            adHocFiles.insert(candidate)
+            select(candidate, inNewTab: inNewTab)
             return true
         }
         return false

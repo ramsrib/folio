@@ -2,7 +2,7 @@ import Foundation
 
 /// A single Markdown or HTML document on disk. The file URL is the identity —
 /// the filesystem is the source of truth.
-struct MarkdownFile: Identifiable, Hashable {
+struct MarkdownFile: Identifiable, Hashable, Sendable {
     let id: URL               // absolute file URL
     let name: String          // filename without extension (display title)
     let relativePath: String  // path relative to the repo/vault root

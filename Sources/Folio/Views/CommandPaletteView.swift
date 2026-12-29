@@ -80,10 +80,18 @@ struct CommandPaletteView: View {
                 settings.externalEditor.open(sel)
             })
         }
-        if vault.selection != nil {
+        if let sel = vault.selection {
             c.append(AppCommand(title: ui.showDiff ? "Hide Inline Diff" : "Show Inline Diff", subtitle: "⌘D") {
                 ui.showDiff.toggle()
             })
+            if !VaultStore.isHTML(sel) {
+                c.append(AppCommand(
+                    title: settings.isWide(for: sel) ? "Standard Width for This Page" : "Wide Layout for This Page",
+                    subtitle: "⇧⌘L"
+                ) {
+                    settings.toggleWide(for: sel)
+                })
+            }
             c.append(AppCommand(title: "Copy Quote with Reference", subtitle: "⇧⌘C") {
                 ui.copyReferencePulse &+= 1
             })

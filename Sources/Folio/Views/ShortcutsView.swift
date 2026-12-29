@@ -50,6 +50,7 @@ struct ShortcutsView: View {
         Group("Review & View", column: 0, items: [
             Item("Toggle sidebar", keys: [.chord("⌘B")]),
             Item("Toggle inline diff", keys: [.chord("⌘D")], extra: "git changes"),
+            Item("Toggle wide layout", keys: [.chord("⇧⌘L")], extra: "full width page"),
             Item("Copy quote with reference", keys: [.chord("⇧⌘C")], extra: "citation line"),
             Item("Open in external editor", keys: [.chord("⌘E")], extra: "cursor vscode zed"),
             Item("Bigger / smaller text", keys: [.chord("⌘+"), .sep("/"), .chord("⌘−")], extra: "zoom font"),

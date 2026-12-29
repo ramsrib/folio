@@ -6,11 +6,11 @@ struct ContentView: View {
     @EnvironmentObject private var ui: UIState
     @EnvironmentObject private var settings: AppSettings
     @State private var expandedDirs: Set<URL> = []
-    @State private var sidebarMode: SidebarMode = .tree
-    private enum SidebarMode { case tree, recent }
-    @State private var showSidebar = true
-    @State private var sidebarWidth: CGFloat = 280
-    @State private var dragStartWidth: CGFloat?
+    private enum SidebarMode: String { case tree, recent }
+    @AppStorage(FolioDefaults.sidebarMode.key) private var sidebarMode: SidebarMode = .tree
+    @AppStorage(FolioDefaults.showSidebar.key) private var showSidebar = true
+    @AppStorage(FolioDefaults.sidebarWidth.key) private var sidebarWidth: Double = 280
+    @State private var dragStartWidth: Double?
     @State private var filter = ""
     /// The filter field is collapsed by default — a permanently mounted TextField
     /// grabs first-responder at launch and competes with the palettes for focus.
@@ -36,7 +36,7 @@ struct ContentView: View {
                 .overlay(alignment: .bottom) { Divider() }
             HStack(spacing: 0) {
                 if showSidebar {
-                    sidebar.frame(width: sidebarWidth)
+                    sidebar.frame(width: CGFloat(sidebarWidth))
                     resizeDivider
                 }
                 DocumentPane()
@@ -141,7 +141,7 @@ struct ContentView: View {
         HStack(spacing: 0) {
             if showSidebar {
                 sidebarTitleArea
-                    .frame(width: sidebarWidth, height: WindowConfigurator.barHeight)
+                    .frame(width: CGFloat(sidebarWidth), height: WindowConfigurator.barHeight)
                     .background(sidebarBackdrop)
                 Divider()
             }
@@ -294,7 +294,7 @@ struct ContentView: View {
                 if let url = VaultPicker.choose() { coordinator?.open(VaultRef(url)) }
             }
         } label: {
-            HStack(spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
                 // Chevron first, Obsidian's order. It is what says the name is a
                 // control, so it carries its own priority: never the part that
                 // gets squeezed out when the name is too long for the bar.
@@ -308,8 +308,9 @@ struct ContentView: View {
                     Text(branch)
                         .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                         .foregroundStyle(.secondary)
-                        .padding(.horizontal, 5).padding(.vertical, 1)
-                        .background(Color.primary.opacity(0.06), in: Capsule())
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(Color.primary.opacity(0.07), in: Capsule())
                         .lineLimit(1)
                 }
             }
@@ -383,32 +384,25 @@ struct ContentView: View {
 
     private var actionButtons: some View {
         let hasUncommitted = vault.selection.flatMap { vault.gitStatus(for: $0) } != nil
-        return HStack(spacing: 4) {
-            Button {
+        let isMarkdownDoc = vault.selection != nil && vault.selection.map(VaultStore.isHTML) != true
+        let noteIsWide = settings.isWide(for: vault.selection)
+        return HStack(spacing: 3) {
+            ToolbarDiffButton(
+                active: ui.showDiff,
+                hasUncommitted: hasUncommitted,
+                tint: settings.selectionTint,
+                disabled: !isMarkdownDoc
+            ) {
                 ui.showDiff.toggle()
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "arrow.left.arrow.right")
-                        .font(.system(size: 10.5, weight: .medium))
-                    Text("Diff")
-                        .font(.system(size: 11.5, weight: ui.showDiff ? .semibold : .medium))
-                    if hasUncommitted && !ui.showDiff {
-                        Circle()
-                            .fill(settings.selectionTint)
-                            .frame(width: 5, height: 5)
-                    }
-                }
-                .foregroundStyle(ui.showDiff ? settings.selectionTint : Color.secondary)
-                .padding(.horizontal, 8)
-                .frame(height: 24)
-                .background(ui.showDiff ? settings.selectionTint.opacity(0.14) : Color.primary.opacity(0.05),
-                            in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .help("Compare Changes (⌘D)")
-            .accessibilityLabel("Compare changes")
-            .disabled(vault.selection == nil || vault.selection.map(VaultStore.isHTML) == true)
+
+            ToolbarWideButton(
+                isWide: noteIsWide,
+                tint: settings.selectionTint,
+                disabled: !isMarkdownDoc
+            ) {
+                if let sel = vault.selection { settings.toggleWide(for: sel) }
+            }
 
             ToolbarIconButton(
                 systemImage: "number",
@@ -441,7 +435,7 @@ struct ContentView: View {
                 SidebarResizeHandle(
                     onDrag: { delta in
                         if dragStartWidth == nil { dragStartWidth = sidebarWidth }
-                        sidebarWidth = min(max((dragStartWidth ?? sidebarWidth) + delta, 200), 480)
+                        sidebarWidth = min(max((dragStartWidth ?? sidebarWidth) + Double(delta), 200), 480)
                     },
                     onEnd: { dragStartWidth = nil })
                     .frame(width: 8)
@@ -477,8 +471,11 @@ struct ContentView: View {
                 vaultNameRow
             }
             .background(sidebarBackdrop)
-            .onAppear { restoreExpansion() }        // initial launch (onChange won't fire)
-            .onChange(of: vault.vaultURL) { clearFilter(); restoreExpansion() }
+            .onAppear { if !vault.tree.isEmpty { restoreExpansion() } }
+            .onChange(of: vault.vaultURL) { clearFilter(); if !vault.tree.isEmpty { restoreExpansion() } }
+            .onChange(of: vault.tree.isEmpty) { _, isEmpty in
+                if !isEmpty { restoreExpansion() }
+            }
         }
     }
 
@@ -536,19 +533,22 @@ struct ContentView: View {
         }
         let changed = vault.changedFiles.filter(matchesFilter)
         let changedIDs = Set(changed.map(\.id))
-        let recent = vault.recentlyModifiedFiles
-            .filter { !changedIDs.contains($0.id) && matchesFilter($0) }
-            .prefix(80)
+        let recent = Array(
+            vault.recentlyModifiedFiles
+                .filter { !changedIDs.contains($0.id) && matchesFilter($0) }
+                .prefix(100)
+        )
+        let dateGroups = Self.groupRecentFiles(recent)
 
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 2) {
                 if !changed.isEmpty {
-                    recentSectionHeader("Changed (\(changed.count))")
+                    recentSectionHeader("Uncommitted", count: changed.count, isFirst: true)
                     ForEach(changed) { file in recentRow(file) }
                 }
-                if !recent.isEmpty {
-                    recentSectionHeader("Recently Updated")
-                    ForEach(Array(recent)) { file in recentRow(file) }
+                ForEach(Array(dateGroups.enumerated()), id: \.element.title) { idx, group in
+                    recentSectionHeader(group.title, count: group.files.count, isFirst: changed.isEmpty && idx == 0)
+                    ForEach(group.files) { file in recentRow(file) }
                 }
             }
             .padding(.horizontal, 6)
@@ -563,13 +563,20 @@ struct ContentView: View {
         }
     }
 
-    private func recentSectionHeader(_ title: String) -> some View {
-        Text(title.uppercased())
-            .font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 8)
-            .padding(.top, 8)
-            .padding(.bottom, 2)
+    private func recentSectionHeader(_ title: String, count: Int, isFirst: Bool) -> some View {
+        HStack(spacing: 4) {
+            Text(title.uppercased())
+                .font(.system(size: 10, weight: .semibold))
+                .tracking(0.55)
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 4)
+            Text("\(count)")
+                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 8)
+        .padding(.top, isFirst ? 4 : 12)
+        .padding(.bottom, 3)
     }
 
     private func recentRow(_ file: MarkdownFile) -> some View {
@@ -587,6 +594,7 @@ struct ContentView: View {
                     Text(file.name)
                         .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
                         .lineLimit(1)
+                        .truncationMode(.middle)
                     if !folder.isEmpty {
                         Text(folder)
                             .font(.system(size: 10.5))
@@ -618,7 +626,7 @@ struct ContentView: View {
             Divider()
             Button("Copy Relative Path") {
                 NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(file.relativePath, forType: .string)
+                NSPasteboard.general.setString(vault.relativePath(for: file.id), forType: .string)
             }
             Button("Copy Folio Link") {
                 NSPasteboard.general.clearContents()
@@ -629,15 +637,64 @@ struct ContentView: View {
         }
     }
 
+    private static let monthDayFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "MMM d"
+        return df
+    }()
+
+    private static let monthYearFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "MMMM yyyy"
+        return df
+    }()
+
+    /// Group recency-sorted files into scannable calendar buckets:
+    /// Today, Yesterday, Last 7 Days, Last 30 Days, then Month Year.
+    static func groupRecentFiles(
+        _ files: [MarkdownFile],
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> [(title: String, files: [MarkdownFile])] {
+        let startOfToday = calendar.startOfDay(for: now)
+        let startOfYesterday = calendar.date(byAdding: .day, value: -1, to: startOfToday) ?? startOfToday
+        let startOf7Days = calendar.date(byAdding: .day, value: -7, to: startOfToday) ?? startOfToday
+        let startOf30Days = calendar.date(byAdding: .day, value: -30, to: startOfToday) ?? startOfToday
+
+        var groups: [(title: String, files: [MarkdownFile])] = []
+        var indexByTitle: [String: Int] = [:]
+
+        for file in files {
+            let d = file.modifiedAt
+            let title: String
+            if d >= startOfToday {
+                title = "Today"
+            } else if d >= startOfYesterday {
+                title = "Yesterday"
+            } else if d >= startOf7Days {
+                title = "Last 7 Days"
+            } else if d >= startOf30Days {
+                title = "Last 30 Days"
+            } else {
+                title = monthYearFormatter.string(from: d)
+            }
+            if let idx = indexByTitle[title] {
+                groups[idx].files.append(file)
+            } else {
+                indexByTitle[title] = groups.count
+                groups.append((title: title, files: [file]))
+            }
+        }
+        return groups
+    }
+
     private static func shortRelativeTime(_ date: Date) -> String {
         let secs = Int(Date().timeIntervalSince(date))
         if secs < 60 { return "now" }
         if secs < 3600 { return "\(secs / 60)m" }
         if secs < 86400 { return "\(secs / 3600)h" }
         if secs < 86400 * 7 { return "\(secs / 86400)d" }
-        let df = DateFormatter()
-        df.dateFormat = "MMM d"
-        return df.string(from: date)
+        return monthDayFormatter.string(from: date)
     }
 
     /// Slim, calm filter field pinned above the tree. Substring-matches file names.
@@ -699,7 +756,17 @@ struct ContentView: View {
             .onChange(of: vault.selection) { revealSelection(proxy) }
             // Folder links in a note reveal the folder here instead of Finder.
             .onChange(of: vault.sidebarRevealRequest) { revealRequestedFolder(proxy) }
+            .onChange(of: vault.tree.isEmpty) { _, isEmpty in
+                guard !isEmpty else { return }
+                restoreExpansion()
+                if vault.sidebarRevealRequest != nil {
+                    revealRequestedFolder(proxy)
+                } else {
+                    revealSelection(proxy)
+                }
+            }
             .onAppear {
+                guard !vault.tree.isEmpty else { return }
                 if vault.sidebarRevealRequest != nil {
                     revealRequestedFolder(proxy)
                 } else {
@@ -707,10 +774,10 @@ struct ContentView: View {
                 }
             }
             .overlay {
-                if vault.tree.isEmpty {
+                if vault.tree.isEmpty && !vault.isScanning {
                     ContentUnavailableView("No notes", systemImage: "doc.text",
                         description: Text("No Markdown files found in this folder."))
-                } else if filterActive && visibleItems.isEmpty {
+                } else if filterActive && visibleItems.isEmpty && !vault.isScanning {
                     ContentUnavailableView("No matches", systemImage: "line.3.horizontal.decrease.circle",
                         description: Text("No file names match “\(filter)”."))
                 }
@@ -792,7 +859,7 @@ struct ContentView: View {
         // Consume the click marker before any early return, so a click whose
         // selection change never arrives can't leave a token behind.
         let clickedThisRow = clickedRow.consume(vault.selection)
-        guard let sel = vault.selection else { return }
+        guard let sel = vault.selection, !vault.tree.isEmpty else { return }
         for dir in ancestors(of: sel) { expandedDirs.insert(dir) }
         persistExpansion()
         guard !filterActive else { return }
@@ -854,7 +921,7 @@ struct ContentView: View {
     }
 
     private func persistExpansion() {
-        guard let root = vault.vaultURL else { return }
+        guard let root = vault.vaultURL, !vault.tree.isEmpty else { return }
         var all = UserDefaults.standard.dictionary(forKey: expandedKey) as? [String: [String]] ?? [:]
         all[root.path] = expandedDirs.map(\.path)
         UserDefaults.standard.set(all, forKey: expandedKey)
@@ -892,6 +959,120 @@ private final class ClickedRow {
 
 
 /// Uniform, Apple-native title-bar icon button with subtle hover fill.
+private struct ToolbarDiffButton: View {
+    let active: Bool
+    let hasUncommitted: Bool
+    let tint: Color
+    var disabled: Bool = false
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: "plusminus")
+                    .font(.system(size: 11, weight: .medium))
+                Text("Diff")
+                    .font(.system(size: 11.5, weight: .medium))
+            }
+            .foregroundStyle(active ? tint : Color.secondary)
+            .padding(.horizontal, 8)
+            .frame(height: 24)
+            .background(
+                active ? tint.opacity(0.14) : (hovered ? Color.primary.opacity(0.07) : Color.clear),
+                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+            )
+            .overlay(alignment: .topTrailing) {
+                if hasUncommitted && !active {
+                    Circle()
+                        .fill(tint)
+                        .frame(width: 5, height: 5)
+                        .offset(x: -2.5, y: 2.5)
+                }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.38 : 1)
+        .onHover { hovered = $0 }
+        .help("Compare Changes (⌘D)")
+        .accessibilityLabel("Compare changes")
+    }
+}
+
+/// Clean two-arrow horizontal expand/collapse icon (`← →` / `→ ←`) with no
+/// center divider bar so it reads unmistakably as page width rather than split-pane.
+private struct ToolbarWideButton: View {
+    let isWide: Bool
+    let tint: Color
+    var disabled: Bool = false
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            WideArrowsShape(inward: isWide)
+                .stroke(isWide ? tint : Color.secondary,
+                        style: StrokeStyle(lineWidth: 1.35, lineCap: .round, lineJoin: .round))
+                .frame(width: 14, height: 10)
+                .frame(width: 26, height: 24)
+                .background(
+                    isWide ? tint.opacity(0.14) : (hovered ? Color.primary.opacity(0.07) : Color.clear),
+                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.38 : 1)
+        .onHover { hovered = $0 }
+        .help(isWide ? "Standard Width for This Page (⇧⌘L)" : "Wide Layout for This Page (⇧⌘L)")
+        .accessibilityLabel(isWide ? "Standard width" : "Wide layout")
+    }
+}
+
+private struct WideArrowsShape: Shape {
+    let inward: Bool
+
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        let midY = rect.midY
+        let head: CGFloat = 2.8
+        let gap: CGFloat = 1.6
+        let midX = rect.midX
+
+        if !inward {
+            // Left outward arrow: ←
+            p.move(to: CGPoint(x: midX - gap, y: midY))
+            p.addLine(to: CGPoint(x: rect.minX + 0.5, y: midY))
+            p.move(to: CGPoint(x: rect.minX + 0.5 + head, y: midY - head))
+            p.addLine(to: CGPoint(x: rect.minX + 0.5, y: midY))
+            p.addLine(to: CGPoint(x: rect.minX + 0.5 + head, y: midY + head))
+            // Right outward arrow: →
+            p.move(to: CGPoint(x: midX + gap, y: midY))
+            p.addLine(to: CGPoint(x: rect.maxX - 0.5, y: midY))
+            p.move(to: CGPoint(x: rect.maxX - 0.5 - head, y: midY - head))
+            p.addLine(to: CGPoint(x: rect.maxX - 0.5, y: midY))
+            p.addLine(to: CGPoint(x: rect.maxX - 0.5 - head, y: midY + head))
+        } else {
+            // Left inward arrow: →
+            p.move(to: CGPoint(x: rect.minX + 0.5, y: midY))
+            p.addLine(to: CGPoint(x: midX - gap, y: midY))
+            p.move(to: CGPoint(x: midX - gap - head, y: midY - head))
+            p.addLine(to: CGPoint(x: midX - gap, y: midY))
+            p.addLine(to: CGPoint(x: midX - gap - head, y: midY + head))
+            // Right inward arrow: ←
+            p.move(to: CGPoint(x: rect.maxX - 0.5, y: midY))
+            p.addLine(to: CGPoint(x: midX + gap, y: midY))
+            p.move(to: CGPoint(x: midX + gap + head, y: midY - head))
+            p.addLine(to: CGPoint(x: midX + gap, y: midY))
+            p.addLine(to: CGPoint(x: midX + gap + head, y: midY + head))
+        }
+        return p
+    }
+}
+
 private struct ToolbarIconButton: View {
     let systemImage: String
     let active: Bool

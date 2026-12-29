@@ -80,6 +80,11 @@ struct FolioCommands: Commands {
             Button("Toggle Inline Diff") { ui?.showDiff.toggle() }
                 .keyboardShortcut("d", modifiers: .command)
                 .disabled(vault?.selection == nil)
+            Button("Toggle Wide Layout") {
+                if let sel = vault?.selection { settings.toggleWide(for: sel) }
+            }
+            .keyboardShortcut("l", modifiers: [.command, .shift])
+            .disabled(vault?.selection == nil || vault?.selection.map(VaultStore.isHTML) == true)
             Button("Open in Editor") {
                 if let sel = vault?.selection { settings.externalEditor.open(sel) }
             }

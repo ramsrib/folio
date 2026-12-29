@@ -23,7 +23,12 @@ struct VaultWindow: View {
         // claiming there would drain the queue.
         let claim = coordinator.claimPendingVault()
         claimed = claim
-        _vault = StateObject(wrappedValue: VaultStore(vault: claim?.url))
+        let includeIgnored = settings.includeIgnoredFiles
+        _vault = StateObject(wrappedValue: {
+            let store = VaultStore(vault: claim?.url, includeIgnoredFiles: includeIgnored)
+            store.startInteractive()
+            return store
+        }())
     }
 
     var body: some View {
@@ -40,16 +45,12 @@ struct VaultWindow: View {
             .focusedSceneObject(vault)
             .focusedSceneObject(ui)
             .background(WindowBinder { window in coordinator.attach(window, to: vault) })
-            // Load the vault before the first frame, not in `.task`: `.task` runs
-            // after the window has drawn, so every launch flashed the "No vault
-            // open" state before the restored vault replaced it. `start()` is
-            // idempotent, and `register` below reads the vault it loaded.
-            .onAppear { vault.start() }
+            .onAppear { vault.startInteractive() }
             .task {
                 // `openWindowAction` is wired at the App level (it must exist
                 // before any window does — a document-driven launch presents no
                 // scene until the AppDelegate summons one).
-                vault.start()
+                vault.startInteractive()
                 coordinator.register(vault, claimed: claimed)
                 coordinator.bootstrapIfNeeded()
             }

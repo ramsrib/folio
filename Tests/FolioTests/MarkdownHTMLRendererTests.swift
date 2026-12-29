@@ -33,7 +33,7 @@ struct MarkdownHTMLRendererTests {
         #expect(res.frontmatter.externalLinks.map(\.label) == ["ENG-142"])
         #expect(res.html.contains("fm-status-amber"))
         #expect(res.html.contains("fm-visibility-internal"))
-        #expect(res.html.contains("ENG-142 ↗"))
+        #expect(res.html.contains("ENG-142<svg class=\"fm-ext-arrow\""))
         #expect(res.html.contains("gateway-poc/README"))
         #expect(res.html.contains("folio://local?target="))
         // Body heading line numbers account for the 11-line frontmatter block!
@@ -194,5 +194,47 @@ struct MarkdownHTMLRendererTests {
             let data = try Data(contentsOf: url)
             #expect(!data.isEmpty, "\(name) should be non-empty")
         }
+    }
+
+    @Test("Single-tilde approximations stay literal while double-tilde renders strikethrough")
+    func singleTildeDoesNotStrikethrough() {
+        let md = """
+        | Item | Cost |
+        | --- | --- |
+        | Subtotal | ~$23,000/mo (~$276k/yr) |
+        | Savings | ~-$20,600/mo (~$247k/yr saved) |
+        | Escaped \\| pipe | ~~deprecated path~~ |
+
+        Line with\u{2028}separator and ~~still struck~~.
+        """
+        let html = MarkdownHTMLRenderer.render(md).html
+        #expect(html.contains("~$23,000/mo (~$276k/yr)"))
+        #expect(html.contains("~-$20,600/mo (~$247k/yr saved)"))
+        #expect(!html.contains("<del>$23,000"))
+        #expect(!html.contains("<del>-$20,600"))
+        #expect(html.contains("<del>deprecated path</del>"))
+        #expect(html.contains("<del>still struck</del>"))
+
+        // Inline diff of a modified paragraph must preserve unchanged ~~strikethrough~~ on the old side
+        let oldDoc = "Keep ~~gone~~ and alpha.\n"
+        let newDoc = "Keep ~~gone~~ and beta.\n"
+        let diff = DocumentDiff.compute(baseline: oldDoc, current: newDoc)
+        let diffHTML = MarkdownHTMLRenderer.render(newDoc, options: .init(diffOverlay: diff.overlay)).html
+        #expect(!diffHTML.contains("~gone~"), "Old diff paragraph should keep <del>gone</del>, not degrade to ~gone~")
+    }
+
+    @Test("Standalone images render meaningful captions and omit generic/filename alt text")
+    func standaloneImageCaptions() {
+        let md = """
+        ![Architecture Evolution Spectrum: Minimal Change to Full Simplification](https://example.com/spectrum.png)
+
+        ![image](https://example.com/plain.png)
+
+        ![diagram.png](https://example.com/diagram.png)
+        """
+        let html = MarkdownHTMLRenderer.render(md, options: .init(loadRemoteImages: true)).html
+        #expect(html.contains("<figcaption>Architecture Evolution Spectrum: Minimal Change to Full Simplification</figcaption>"))
+        #expect(!html.contains("<figcaption>image</figcaption>"))
+        #expect(!html.contains("<figcaption>diagram.png</figcaption>"))
     }
 }

@@ -56,6 +56,7 @@ struct TabBarView: View {
                             .padding(.horizontal, 1)
                     }
                     TabChip(url: url, isActive: url == vault.selection,
+                            tabCount: vault.openTabs.count,
                             qualifier: qualifiers[url].flatMap { $0.isEmpty ? nil : $0 })
                         .onDrag {
                             dragging = url
@@ -82,6 +83,7 @@ struct TabBarView: View {
 private struct TabChip: View {
     let url: URL
     let isActive: Bool
+    let tabCount: Int
     /// Folder qualifier shown when another open tab has the same note name.
     var qualifier: String?
     @EnvironmentObject private var vault: VaultStore
@@ -143,7 +145,12 @@ private struct TabChip: View {
         }
         .padding(.horizontal, 12)
         // Give tabs generous room before truncating when the tab bar isn't crowded.
-        .frame(maxWidth: qualifier == nil ? 270 : 320, maxHeight: .infinity)
+        .frame(
+            maxWidth: tabCount <= 2
+                ? (qualifier == nil ? 380 : 420)
+                : (qualifier == nil ? 270 : 320),
+            maxHeight: .infinity
+        )
         .background(chipBackground, in: TabShape(radius: 6))
         // Active tab: three-sided frame (top + sides) with softly rounded top
         // corners; the bottom is left open so it merges into the title-bar divider.

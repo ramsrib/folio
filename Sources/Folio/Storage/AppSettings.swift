@@ -116,12 +116,40 @@ final class AppSettings: ObservableObject {
     /// window trades reading measure for less scrolling — worth having as a choice
     /// rather than a fixed answer.
     @Published var fullWidth: Bool { didSet { d.set(fullWidth, forKey: FolioDefaults.fullWidth.key) } }
+    /// Per-document wide layout overrides (canonical file paths), just like
+    /// Notion's per-page Full Width toggle, so data-heavy docs can open wide
+    /// without widening prose notes.
+    @Published var wideNotes: Set<String> {
+        didSet { d.set(Array(wideNotes).sorted(), forKey: FolioDefaults.wideNotes.key) }
+    }
 
     /// Width the note should occupy, or `.infinity` for full width — every
     /// consumer clamps this against its own bounds, so "unbounded" reads as "as
     /// wide as there is room for", and the infinity is also how the text views
     /// know to switch to the roomier full-width margin.
     var columnWidth: Double { fullWidth ? .infinity : readableWidth }
+
+    func isWide(for note: URL?) -> Bool {
+        if fullWidth { return true }
+        guard let note else { return false }
+        return wideNotes.contains(note.standardizedFileURL.path)
+    }
+
+    func columnWidth(for note: URL?) -> Double {
+        isWide(for: note) ? .infinity : readableWidth
+    }
+
+    func toggleWide(for note: URL) {
+        let key = note.standardizedFileURL.path
+        if fullWidth {
+            fullWidth = false
+            wideNotes.remove(key)
+        } else if wideNotes.contains(key) {
+            wideNotes.remove(key)
+        } else {
+            wideNotes.insert(key)
+        }
+    }
 
     /// Core Text reads `AppleFontSmoothing` from the app's defaults domain at
     /// launch, so changes take effect on next launch (the settings row says so).
@@ -143,9 +171,9 @@ final class AppSettings: ObservableObject {
         theme = AppTheme(rawValue: d.string(forKey: FolioDefaults.theme.key) ?? "") ?? .system
         readingFont = ReadingFont(rawValue: d.string(forKey: FolioDefaults.readingFont.key) ?? "") ?? .system
         bodyFontSize = d.object(forKey: FolioDefaults.bodyFontSize.key) as? Double ?? 17
-        // ~660pt at 17pt body ≈ 70–75 characters per line — the long-form
-        // sweet spot (60–75); the old 720 default ran ~85 and read wide.
-        readableWidth = d.object(forKey: FolioDefaults.readableWidth.key) as? Double ?? 660
+        // 740pt keeps one unified column across prose, tables, charts, and diagrams
+        // without jarring width jumps, while staying comfortable for long-form reading.
+        readableWidth = d.object(forKey: FolioDefaults.readableWidth.key) as? Double ?? 740
         loadRemoteImages = d.object(forKey: FolioDefaults.loadRemoteImages.key) as? Bool ?? true
         showInlineTitle = d.object(forKey: FolioDefaults.showInlineTitle.key) as? Bool ?? false
         // Migration from the old Bool, which defaulted to true. Only `false` is
@@ -161,6 +189,7 @@ final class AppSettings: ObservableObject {
             lineBreaks = .auto
         }
         fullWidth = d.object(forKey: FolioDefaults.fullWidth.key) as? Bool ?? false
+        wideNotes = Set(d.stringArray(forKey: FolioDefaults.wideNotes.key) ?? [])
         fontSmoothing = FontSmoothing(rawValue: d.string(forKey: FolioDefaults.fontSmoothing.key) ?? "") ?? .system
         externalEditor = ExternalEditor(rawValue: d.string(forKey: FolioDefaults.externalEditor.key) ?? "") ?? .system
         includeIgnoredFiles = d.object(forKey: FolioDefaults.includeIgnoredFiles.key) as? Bool ?? false

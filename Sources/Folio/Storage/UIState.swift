@@ -23,6 +23,9 @@ final class UIState: ObservableObject {
     /// Inline rendered diff mode (⌘D) and its active comparison baseline.
     @Published var showDiff = false
     @Published var diffBaseline: DiffBaseline = .head
+    /// Image lightbox state inside the active WebNoteView.
+    @Published var showImageLightbox = false
+    @Published var closeLightboxPulse = 0
 
     /// Settings as an in-window overlay (not a separate Settings window): it
     /// follows the theme for free, Esc closes it, and ⌘W can't hit a tab behind it.

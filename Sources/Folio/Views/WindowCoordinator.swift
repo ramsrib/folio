@@ -69,6 +69,10 @@ final class WindowCoordinator {
 
     /// Asks SwiftUI for one more window. Set once a window exists.
     var openWindowAction: (() -> Void)?
+    /// When true (the live macOS app), newly adopted windows restore the active
+    /// document immediately and load git/tree/links off the main thread. Tests
+    /// leave this false for synchronous determinism.
+    var preferAsyncVaultLoad = false
 
     init() {
         FolioDefaults.migrate()
@@ -221,7 +225,7 @@ final class WindowCoordinator {
         if let i = entries.firstIndex(where: { $0.store?.vaultURL == nil && $0.claimed == nil }),
            let empty = entries[i].store {
             entries[i].claimed = ref
-            empty.adopt(ref.url)
+            if preferAsyncVaultLoad { empty.adoptInteractive(ref.url) } else { empty.adopt(ref.url) }
             entries[i].window?.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
@@ -301,7 +305,7 @@ final class WindowCoordinator {
                 // did — the note lands under one root while `claimed` records
                 // another, and the next request for that vault focuses a window
                 // holding something else.
-                empty.adopt(ref.url)
+                if preferAsyncVaultLoad { empty.adoptInteractive(ref.url) } else { empty.adopt(ref.url) }
                 empty.handleExternal(urls: [url])
                 entries[i].window?.makeKeyAndOrderFront(nil)
                 NSApp.activate(ignoringOtherApps: true)

@@ -69,16 +69,16 @@ folio() {
 
 Folio renders CommonMark and GFM faithfully using `apple/swift-markdown` (`cmark-gfm`) and parses real YAML frontmatter with `Yams`.
 
-- **Structured document masthead:** keeps `status`, `visibility`, and `last_updated` readable at a glance on the left, with collapsible **Related**, **Backlinks**, and **Properties** drawers tucked neatly on the right.
-- **Wide blocks that breathe:** wide comparison tables (with sticky first columns), syntax-highlighted code blocks with hover Copy buttons, theme-matched offline **Mermaid** diagrams, and crisp ASCII box diagrams break cleanly past the prose column.
-- **Rich Markdown and local HTML:** supports callouts (`> [!note]`, `> [!warning]`), footnotes, `<details>/<summary>`, read-only task lists, local images, and sandboxed local `.html` decks or reports right in a tab.
-- **Themes and typography:** choose from **System**, **Light**, **Dark**, **Paper**, and **Frosted** themes, three reading fonts (**System**, **Serif**, **Monospace**), adjustable measure and text size, or full-width mode (`⌘,`).
+- **Structured single-row masthead:** keeps `status`, `visibility`, `last_updated`, and external links readable at a glance on the left, with collapsible **Related**, **Backlinks**, and **Properties** drawers tucked neatly on the right.
+- **Unified column with per-page Wide Layout (`⇧⌘L`):** keeps headings, prose, tables, code blocks, Mermaid diagrams, and images aligned on one clean rail by default, with a one-click per-page wide layout toggle (`⇧⌘L`) for dense matrices and benchmark docs.
+- **Rich Markdown, image lightbox, and local HTML:** supports wrapped sticky-header GFM tables, syntax-highlighted code blocks with hover Copy, theme-matched offline **Mermaid** diagrams, crisp ASCII diagrams, automatic `<figcaption>` image captions with click-to-zoom lightbox, callouts (`> [!note]`, `> [!warning]`), footnotes, `<details>/<summary>`, read-only task lists, and sandboxed local `.html` decks or reports right in a tab.
+- **Themes and typography:** choose from **System**, **Light**, **Dark**, **Paper**, and **Frosted** themes, three reading fonts (**System**, **Serif**, **Monospace**), adjustable measure and text size, or global full-width mode (`⌘,`).
 
 ### Git, worktrees, and inline diffs
 
 Folio understands repositories without getting in the way of active agents.
 
-- **Tree and Recent sidebar views:** browse folders with `M`/`A`/`?` git status badges and dirty-folder dots, or switch to **Recent** to pin uncommitted docs at the top.
+- **Files and date-grouped Recent sidebar views:** browse folders with `M`/`A`/`?` git status badges and dirty-folder dots, or switch to **Recent** (grouped by Uncommitted, Today, Yesterday, Last 7 Days, Last 30 Days, and Month).
 - **Worktree switcher:** automatically detects sibling `git worktree` checkouts so you can hop between `main` and active agent branches from the sidebar footer or Command Palette (`⌘P`).
 - **Inline Rendered Diff (`⌘D`):** highlights word-level additions and removals directly inside the rendered document against **Uncommitted**, **Previous Commit** (the file's own previous commit), or **Since Opened** (everything changed since you opened the tab).
 
@@ -122,6 +122,7 @@ Press `⌘/` anytime in Folio to open the searchable shortcut reference.
 | Command palette | `⌘P` |
 | Toggle sidebar | `⌘B` |
 | Toggle inline diff | `⌘D` |
+| Toggle wide layout (per page) | `⇧⌘L` |
 | Copy quote with reference | `⇧⌘C` |
 | Open in external editor | `⌘E` |
 | Find in page | `⌘F` |

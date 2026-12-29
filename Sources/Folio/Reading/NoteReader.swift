@@ -81,22 +81,26 @@ struct NoteReader: View {
                     theme: settings.theme,
                     readingFont: settings.readingFont,
                     bodyFontSize: settings.bodyFontSize,
-                    columnWidth: settings.columnWidth,
+                    columnWidth: settings.columnWidth(for: vault.selection),
                     loadRemoteImages: settings.loadRemoteImages,
                     allowedRoots: allowedRoots,
                     paletteShown: ui.anyPaletteShown,
                     scrollRequest: vault.scrollRequest,
                     copyReferencePulse: ui.copyReferencePulse,
+                    closeLightboxPulse: ui.closeLightboxPulse,
                     find: find,
                     onOpenLink: { DocumentLinkRouter.open($0, in: vault) },
                     onOpenCodeRef: onOpenCodeRef,
                     onCopyQuoteRef: onCopyQuoteRef,
+                    onLightboxChange: { ui.showImageLightbox = $0 },
                     onConsumedScrollRequest: { [note = vault.selection, request = vault.scrollRequest] in
                         if vault.selection == note, vault.scrollRequest == request { vault.scrollRequest = nil }
                     }
                 )
             }
         }
+        .onDisappear { ui.showImageLightbox = false }
+        .onChange(of: vault.selection) { ui.showImageLightbox = false }
         .task(id: contentKey) {
             guard !isHTMLArtifact else { return }
             let t0 = ContinuousClock.now

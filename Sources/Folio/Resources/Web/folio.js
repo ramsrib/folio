@@ -125,10 +125,29 @@
     return { key, config: { startOnLoad: false, securityLevel: 'strict', theme: 'base', themeVariables: vars, fontFamily } };
   }
 
+  let mermaidLoadPromise = null;
+  function ensureMermaidLoaded() {
+    if (typeof window.mermaid !== 'undefined') return Promise.resolve();
+    if (mermaidLoadPromise) return mermaidLoadPromise;
+    mermaidLoadPromise = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = 'folio-asset://web/mermaid.min.js';
+      s.onload = () => resolve();
+      s.onerror = (err) => { mermaidLoadPromise = null; reject(err); };
+      document.head.appendChild(s);
+    });
+    return mermaidLoadPromise;
+  }
+
   async function renderMermaid() {
-    if (typeof window.mermaid === 'undefined') return;
     const nodes = document.querySelectorAll('pre.mermaid');
     if (!nodes.length) return;
+    try {
+      await ensureMermaidLoaded();
+    } catch (_) {
+      return;
+    }
+    if (typeof window.mermaid === 'undefined') return;
     const { key, config } = mermaidConfig();
     if (mermaidThemeKey !== key) {
       window.mermaid.initialize(config);
@@ -144,10 +163,10 @@
         el.textContent = source;
       }
     }
-    layoutWideBlocks();
+    layoutBlocks();
   }
 
-  // ---- Wide breakout & scroll-overflow fades for tables and code/diagram blocks ----
+  // ---- Scroll-overflow fades and figure styling inside the unified reading column ----
   function updateScrollFade(outer, scroller) {
     const left = scroller.scrollLeft > 2;
     const right = (scroller.scrollWidth - scroller.clientWidth - scroller.scrollLeft) > 2;
@@ -155,45 +174,23 @@
     outer.dataset.scrollRight = right ? '1' : '0';
   }
 
-  function layoutWideBlocks() {
+  function layoutBlocks() {
     const root = document.getElementById('folio-root');
     if (!root) return;
-    const rootWidth = root.clientWidth;
-    if (rootWidth <= 0) return;
-    const maxAllowed = Math.max(rootWidth, Math.min(window.innerWidth - 72, 1080));
 
-    const candidates = [
+    const scrollables = [
       ...Array.from(root.querySelectorAll('.table-outer')).map(outer => ({
         outer,
-        scroller: outer.querySelector('.table-wrap'),
-        measure: outer.querySelector('table')
+        scroller: outer.querySelector('.table-wrap')
       })),
       ...Array.from(root.querySelectorAll('.code-block')).map(outer => ({
         outer,
-        scroller: outer.querySelector('pre'),
-        measure: outer.querySelector('pre')
-      })),
-      ...Array.from(root.querySelectorAll('.mermaid-block')).map(outer => ({
-        outer,
-        scroller: outer.querySelector('pre.mermaid'),
-        measure: outer.querySelector('pre.mermaid svg') || outer.querySelector('pre.mermaid')
+        scroller: outer.querySelector('pre')
       }))
     ];
 
-    for (const { outer, scroller, measure } of candidates) {
-      if (!scroller || !measure) continue;
-      // Reset to measure natural width cleanly
-      outer.style.width = '';
-      outer.style.marginLeft = '';
-
-      const naturalWidth = Math.ceil(measure.scrollWidth);
-      if (naturalWidth > rootWidth + 4 && maxAllowed > rootWidth) {
-        const target = Math.min(naturalWidth + 6, maxAllowed);
-        const extra = target - rootWidth;
-        outer.style.width = target + 'px';
-        outer.style.marginLeft = (-extra / 2) + 'px';
-      }
-
+    for (const { outer, scroller } of scrollables) {
+      if (!scroller) continue;
       updateScrollFade(outer, scroller);
       if (!scroller.dataset.scrollFadeWired) {
         scroller.dataset.scrollFadeWired = '1';
@@ -205,10 +202,61 @@
   let resizeTimer = null;
   window.addEventListener('resize', () => {
     if (resizeTimer) clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(layoutWideBlocks, 40);
+    resizeTimer = setTimeout(layoutBlocks, 40);
   }, { passive: true });
 
+  function closeLightbox() {
+    const lb = document.getElementById('folio-lightbox');
+    if (lb) {
+      lb.remove();
+      post('folioLightbox', { open: false });
+    }
+  }
+
+  function openLightbox(img) {
+    closeLightbox();
+    const overlay = document.createElement('div');
+    overlay.id = 'folio-lightbox';
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+
+    const full = document.createElement('img');
+    full.src = img.currentSrc || img.src;
+    full.alt = img.alt || '';
+    overlay.appendChild(full);
+
+    const captionText = (img.alt || '').trim();
+    if (captionText) {
+      const cap = document.createElement('div');
+      cap.className = 'folio-lightbox-caption';
+      cap.textContent = captionText;
+      overlay.appendChild(cap);
+    }
+
+    overlay.addEventListener('click', () => closeLightbox());
+    document.body.appendChild(overlay);
+    post('folioLightbox', { open: true });
+  }
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && document.getElementById('folio-lightbox')) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeLightbox();
+    }
+  }, true);
+
   function wireInteractiveControls() {
+    document.querySelectorAll('#folio-root img').forEach((img) => {
+      if (img.dataset.zoomWired || img.closest('a[href]')) return;
+      img.dataset.zoomWired = '1';
+      img.classList.add('folio-zoomable');
+      img.addEventListener('click', (e) => {
+        e.preventDefault();
+        openLightbox(img);
+      });
+    });
+
     document.querySelectorAll('[data-copy]').forEach((btn) => {
       if (btn.dataset.wired) return;
       btn.dataset.wired = '1';
@@ -398,17 +446,18 @@
         root.style.setProperty('--horizontal-pad', cfg.columnWidth === 'full' ? '56px' : '32px');
       }
       renderMermaid();
-      requestAnimationFrame(layoutWideBlocks);
+      requestAnimationFrame(layoutBlocks);
     },
 
     setDocument(payload) {
       const root = document.getElementById('folio-root');
       if (!root) return;
+      closeLightbox();
       clearFind();
       const preserveScroll = payload.preserveScroll ? window.scrollY : null;
       root.innerHTML = payload.html || '';
       wireInteractiveControls();
-      layoutWideBlocks();
+      layoutBlocks();
       if (payload.hasMermaid) renderMermaid();
       if (preserveScroll !== null) {
         window.scrollTo(0, preserveScroll);
@@ -452,6 +501,10 @@
 
     extractQuoteReference() {
       extractQuoteReference();
+    },
+
+    closeLightbox() {
+      closeLightbox();
     }
   };
 

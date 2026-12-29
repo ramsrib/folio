@@ -308,12 +308,24 @@ struct VisualLayoutTests {
     func modalDesignSnapshots() throws {
         let prevTheme = UserDefaults.standard.object(forKey: FolioDefaults.theme.key)
         let prevRecents = UserDefaults.standard.object(forKey: FolioDefaults.recentVaults.key)
+        let prevShowSidebar = UserDefaults.standard.object(forKey: FolioDefaults.showSidebar.key)
+        let prevSidebarMode = UserDefaults.standard.object(forKey: FolioDefaults.sidebarMode.key)
+        let prevSidebarWidth = UserDefaults.standard.object(forKey: FolioDefaults.sidebarWidth.key)
         defer {
             if let prevTheme { UserDefaults.standard.set(prevTheme, forKey: FolioDefaults.theme.key) }
             else { UserDefaults.standard.removeObject(forKey: FolioDefaults.theme.key) }
             if let prevRecents { UserDefaults.standard.set(prevRecents, forKey: FolioDefaults.recentVaults.key) }
             else { UserDefaults.standard.removeObject(forKey: FolioDefaults.recentVaults.key) }
+            if let prevShowSidebar { UserDefaults.standard.set(prevShowSidebar, forKey: FolioDefaults.showSidebar.key) }
+            else { UserDefaults.standard.removeObject(forKey: FolioDefaults.showSidebar.key) }
+            if let prevSidebarMode { UserDefaults.standard.set(prevSidebarMode, forKey: FolioDefaults.sidebarMode.key) }
+            else { UserDefaults.standard.removeObject(forKey: FolioDefaults.sidebarMode.key) }
+            if let prevSidebarWidth { UserDefaults.standard.set(prevSidebarWidth, forKey: FolioDefaults.sidebarWidth.key) }
+            else { UserDefaults.standard.removeObject(forKey: FolioDefaults.sidebarWidth.key) }
         }
+        UserDefaults.standard.set(true, forKey: FolioDefaults.showSidebar.key)
+        UserDefaults.standard.set("tree", forKey: FolioDefaults.sidebarMode.key)
+        UserDefaults.standard.set(280.0, forKey: FolioDefaults.sidebarWidth.key)
 
         let settings = AppSettings()
         let ui = UIState()
@@ -372,12 +384,24 @@ struct VisualLayoutTests {
     func paletteAndChromeSnapshots() throws {
         let prevTheme = UserDefaults.standard.object(forKey: FolioDefaults.theme.key)
         let prevRecents = UserDefaults.standard.object(forKey: FolioDefaults.recentVaults.key)
+        let prevShowSidebar = UserDefaults.standard.object(forKey: FolioDefaults.showSidebar.key)
+        let prevSidebarMode = UserDefaults.standard.object(forKey: FolioDefaults.sidebarMode.key)
+        let prevSidebarWidth = UserDefaults.standard.object(forKey: FolioDefaults.sidebarWidth.key)
         defer {
             if let prevTheme { UserDefaults.standard.set(prevTheme, forKey: FolioDefaults.theme.key) }
             else { UserDefaults.standard.removeObject(forKey: FolioDefaults.theme.key) }
             if let prevRecents { UserDefaults.standard.set(prevRecents, forKey: FolioDefaults.recentVaults.key) }
             else { UserDefaults.standard.removeObject(forKey: FolioDefaults.recentVaults.key) }
+            if let prevShowSidebar { UserDefaults.standard.set(prevShowSidebar, forKey: FolioDefaults.showSidebar.key) }
+            else { UserDefaults.standard.removeObject(forKey: FolioDefaults.showSidebar.key) }
+            if let prevSidebarMode { UserDefaults.standard.set(prevSidebarMode, forKey: FolioDefaults.sidebarMode.key) }
+            else { UserDefaults.standard.removeObject(forKey: FolioDefaults.sidebarMode.key) }
+            if let prevSidebarWidth { UserDefaults.standard.set(prevSidebarWidth, forKey: FolioDefaults.sidebarWidth.key) }
+            else { UserDefaults.standard.removeObject(forKey: FolioDefaults.sidebarWidth.key) }
         }
+        UserDefaults.standard.set(true, forKey: FolioDefaults.showSidebar.key)
+        UserDefaults.standard.set("tree", forKey: FolioDefaults.sidebarMode.key)
+        UserDefaults.standard.set(280.0, forKey: FolioDefaults.sidebarWidth.key)
 
         let tempParent = FileManager.default.temporaryDirectory.appendingPathComponent("folio-snap-\(UUID().uuidString)")
         let repoRoot = tempParent.appendingPathComponent("acme-docs")
@@ -581,7 +605,6 @@ struct VisualLayoutTests {
             </head>
             <body>
             <div id="folio-shell"><article id="folio-root"></article></div>
-            <script src="folio-asset://web/mermaid.min.js"></script>
             <script src="folio-asset://web/folio.js"></script>
             </body>
             </html>
@@ -639,6 +662,189 @@ struct VisualLayoutTests {
         try await saveSnapshot(htmlView, named: "html-artifact.png")
     }
 
+    @Test("Sticky table headers wrap without colliding and tables/images stay aligned to the reading column + zoom")
+    func tableHeaderWrappingAndUnifiedColumn() async throws {
+        _ = NSApplication.shared
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("folio-wide-img-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        // Create a real 1600×680 landscape PNG chart fixture on disk.
+        let chartURL = tempDir.appendingPathComponent("benchmark-chart.png")
+        let imgW = 1600, imgH = 680
+        let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+        let ctx = try #require(CGContext(
+            data: nil, width: imgW, height: imgH, bitsPerComponent: 8, bytesPerRow: 0,
+            space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        ctx.setFillColor(CGColor(red: 0.99, green: 0.99, blue: 0.99, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: imgW, height: imgH))
+        // Draw 3 simple benchmark cards so visual inspection looks like a real multi-panel chart.
+        let cardColors: [CGColor] = [
+            CGColor(red: 0.16, green: 0.48, blue: 0.42, alpha: 1),
+            CGColor(red: 0.24, green: 0.42, blue: 0.68, alpha: 1),
+            CGColor(red: 0.78, green: 0.42, blue: 0.18, alpha: 1),
+        ]
+        for i in 0..<3 {
+            let x = CGFloat(60 + i * 505)
+            ctx.setFillColor(CGColor(red: 0.95, green: 0.95, blue: 0.96, alpha: 1))
+            ctx.fill(CGRect(x: x, y: 60, width: 470, height: 540))
+            ctx.setFillColor(cardColors[i])
+            ctx.fill(CGRect(x: x + 36, y: 380, width: 320, height: 42))
+            ctx.fill(CGRect(x: x + 36, y: 280, width: 220, height: 42))
+            ctx.fill(CGRect(x: x + 36, y: 180, width: 380, height: 42))
+        }
+        let cgImg = try #require(ctx.makeImage())
+        let pngData = try #require(NSBitmapImageRep(cgImage: cgImg).representation(using: .png, properties: [:]))
+        try pngData.write(to: chartURL)
+
+        let noteURL = tempDir.appendingPathComponent("benchmark.md")
+        let markdown = """
+        ### Front Door Head-to-Head (Path 3a vs Path 3b vs Path 2)
+
+        ![Live Sandbox Benchmarks (1,800 RPS) and Monthly Layer 2 Spend](benchmark-chart.png)
+
+        | Test / Metric (1,800 rps x 2 min = 216,000 reqs, 100% live) | Path 3a: Single Go Container (Fargate, 3 vCPU, 2 ALB hops) | Path 3b: Stock Envoy + Go ext_authz (Fargate, 3 vCPU) | Path 2: Envoy Gateway EKS (1200m / 500m) |
+        | --- | --- | --- | --- |
+        | Success / dropped requests | 216,000 / 216,000 (0 dropped) | 216,000 / 216,000 (0 dropped) | 215,910 / 216,000 (90 drops) |
+        | p50 / p95 / p99 latency | 3.98 ms / 5.49 ms / 16.04 ms | 5.08 ms / 14.81 ms / 31.34 ms | 9.10 ms / 42.3 ms / 388.4 ms |
+        | Total CPU across 3 replicas | 0.60 vCPU avg / 0.80 peak | 0.75 vCPU avg / 1.96 peak | 2.03 vCPU avg / 2.85 peak |
+        | Average memory per task / pod | 32.3 MB | 48.3 MB | 186 MB |
+        """
+        try markdown.write(to: noteURL, atomically: true, encoding: .utf8)
+
+        let config = WKWebViewConfiguration()
+        config.writingToolsBehavior = .none
+        config.setURLSchemeHandler(FolioAssetSchemeHandler(), forURLScheme: "folio-asset")
+        let fileHandler = FolioLocalFileSchemeHandler()
+        fileHandler.allowedRoots = [tempDir]
+        config.setURLSchemeHandler(fileHandler, forURLScheme: "folio-file")
+
+        let rect = NSRect(x: 0, y: 0, width: 1200, height: 920)
+        let webView = WKWebView(frame: rect, configuration: config)
+        let window = NSWindow(contentRect: rect, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = webView
+        window.backgroundColor = NSColor(red: 250/255, green: 245/255, blue: 230/255, alpha: 1)
+        defer { window.orderOut(nil) }
+
+        let waiter = LoadWaiter()
+        webView.navigationDelegate = waiter
+        let shell = """
+        <!doctype html>
+        <html data-theme="paper">
+        <head>
+        <meta charset="utf-8">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src folio-asset: 'unsafe-inline'; script-src folio-asset:; img-src folio-file: data:; font-src folio-asset: data:; form-action 'none'; base-uri 'none';">
+        <link rel="stylesheet" href="folio-asset://web/folio.css">
+        </head>
+        <body>
+        <div id="folio-shell"><article id="folio-root"></article></div>
+        <script src="folio-asset://web/folio.js"></script>
+        </body>
+        </html>
+        """
+        webView.loadHTMLString(shell, baseURL: URL(string: "folio-asset://web/"))
+        await waiter.wait(in: webView)
+
+        let rendered = MarkdownHTMLRenderer.render(
+            markdown,
+            options: .init(loadRemoteImages: false, noteURL: noteURL, repoRoot: tempDir)
+        )
+        let payload: [String: Any] = ["html": rendered.html, "hasMermaid": false, "preserveScroll": false]
+        let jsonData = try JSONSerialization.data(withJSONObject: payload)
+        let json = try #require(String(data: jsonData, encoding: .utf8))
+        _ = try await webView.evaluateJavaScript("window.Folio.setDocument(\(json));")
+
+        // Wait for local image to decode and block layout to apply.
+        for _ in 0..<30 {
+            let loaded = (try? await webView.evaluateJavaScript("(() => { const img = document.querySelector('#folio-root img'); return !!(img && img.complete && img.naturalWidth > 0); })()")) as? Bool ?? false
+            if loaded { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try await Task.sleep(for: .milliseconds(120))
+
+        let metrics = try #require(try await webView.evaluateJavaScript("""
+            (() => {
+                const root = document.getElementById('folio-root');
+                const rootRect = root.getBoundingClientRect();
+                const ths = Array.from(document.querySelectorAll('thead th'));
+                const th0 = ths[0], th1 = ths[1];
+                const r0 = th0.getBoundingClientRect();
+                const r1 = th1.getBoundingClientRect();
+                const tableOuter = document.querySelector('.table-outer').getBoundingClientRect();
+                const fig = document.querySelector('figure.folio-figure');
+                const figRect = fig ? fig.getBoundingClientRect() : null;
+                const captionText = fig?.querySelector('figcaption')?.textContent?.trim() || '';
+                const imgRect = document.querySelector('#folio-root img').getBoundingClientRect();
+                return {
+                    rootLeft: rootRect.left,
+                    rootRight: rootRect.right,
+                    rootW: rootRect.width,
+                    th0ScrollW: th0.scrollWidth,
+                    th0ClientW: th0.clientWidth,
+                    th0Right: r0.right,
+                    th1Left: r1.left,
+                    tableLeft: tableOuter.left,
+                    tableRight: tableOuter.right,
+                    tableW: tableOuter.width,
+                    figW: figRect ? figRect.width : 0,
+                    captionText,
+                    imgLeft: imgRect.left,
+                    imgRight: imgRect.right,
+                    imgW: imgRect.width,
+                    docOverflow: document.documentElement.scrollWidth - window.innerWidth
+                };
+            })()
+        """) as? [String: Any])
+
+        let rootLeft = try #require(metrics["rootLeft"] as? Double)
+        let rootRight = try #require(metrics["rootRight"] as? Double)
+        let rootW = try #require(metrics["rootW"] as? Double)
+        let th0ScrollW = try #require(metrics["th0ScrollW"] as? Double)
+        let th0ClientW = try #require(metrics["th0ClientW"] as? Double)
+        let th0Right = try #require(metrics["th0Right"] as? Double)
+        let th1Left = try #require(metrics["th1Left"] as? Double)
+        let tableLeft = try #require(metrics["tableLeft"] as? Double)
+        let tableRight = try #require(metrics["tableRight"] as? Double)
+        let tableW = try #require(metrics["tableW"] as? Double)
+        let captionText = try #require(metrics["captionText"] as? String)
+        let imgLeft = try #require(metrics["imgLeft"] as? Double)
+        let imgRight = try #require(metrics["imgRight"] as? Double)
+        let renderedImgW = try #require(metrics["imgW"] as? Double)
+        let docOverflow = try #require(metrics["docOverflow"] as? Double)
+
+        // 1. Sticky first-column header must wrap cleanly inside its box and never collide with column 2
+        #expect(th0ScrollW <= th0ClientW + 1.5, "Sticky <th> overflowed its box: scrollWidth=\(th0ScrollW) clientWidth=\(th0ClientW)")
+        #expect(th0Right <= th1Left + 1.5, "Sticky <th> collided with column 2: th0.right=\(th0Right) th1.left=\(th1Left)")
+        // 2. Tables and images stay strictly aligned within the unified reading column (no jarring breakout)
+        #expect(abs(tableLeft - rootLeft) <= 1.5 && abs(tableRight - rootRight) <= 1.5,
+                "Expected table edges (\(tableLeft)...\(tableRight)) to align with reading column (\(rootLeft)...\(rootRight))")
+        #expect(abs(tableW - rootW) <= 1.5, "Expected table width (\(tableW)) to match column width (\(rootW))")
+        #expect(imgLeft >= rootLeft - 1.5 && imgRight <= rootRight + 1.5,
+                "Expected image edges (\(imgLeft)...\(imgRight)) to stay within reading column (\(rootLeft)...\(rootRight))")
+        #expect(renderedImgW > rootW * 0.9, "Expected wide chart image to fill the reading column cleanly, got \(renderedImgW) of \(rootW)")
+        #expect(captionText == "Live Sandbox Benchmarks (1,800 RPS) and Monthly Layer 2 Spend")
+        #expect(docOverflow <= 1.0, "Document overflowed horizontally by \(docOverflow)px")
+
+        try await saveSnapshot(webView, named: "wide-image-and-table.png")
+
+        // 4. Clicking the image opens the lightbox and closeLightbox() dismisses it
+        let opened = (try await webView.evaluateJavaScript("""
+            (() => {
+                document.querySelector('#folio-root img').click();
+                return !!document.getElementById('folio-lightbox');
+            })()
+        """) as? Bool) ?? false
+        #expect(opened, "Clicking standalone image should open #folio-lightbox")
+        let closed = (try await webView.evaluateJavaScript("""
+            (() => {
+                window.Folio.closeLightbox();
+                return !document.getElementById('folio-lightbox');
+            })()
+        """) as? Bool) ?? false
+        #expect(closed, "closeLightbox() should dismiss #folio-lightbox")
+    }
+
     @Test("Generate README showcase screenshots when FOLIO_README_SHOTS_DIR is set")
     func readmeShowcaseCapture() async throws {
         guard let outPath = ProcessInfo.processInfo.environment["FOLIO_README_SHOTS_DIR"],
@@ -657,6 +863,9 @@ struct VisualLayoutTests {
             FolioDefaults.fullWidth.key,
             FolioDefaults.recentVaults.key,
             FolioDefaults.expandedByVault.key,
+            FolioDefaults.showSidebar.key,
+            FolioDefaults.sidebarMode.key,
+            FolioDefaults.sidebarWidth.key,
         ]
         let savedDefaults: [String: Any] = Dictionary(uniqueKeysWithValues: keysToRestore.compactMap { k in
             UserDefaults.standard.object(forKey: k).map { (k, $0) }
@@ -825,6 +1034,9 @@ struct VisualLayoutTests {
             canonicalRoot.appendingPathComponent("docs/runbooks").path,
         ]
         UserDefaults.standard.set([canonicalRoot.path: expandedPaths], forKey: FolioDefaults.expandedByVault.key)
+        UserDefaults.standard.set(true, forKey: FolioDefaults.showSidebar.key)
+        UserDefaults.standard.set("tree", forKey: FolioDefaults.sidebarMode.key)
+        UserDefaults.standard.set(280.0, forKey: FolioDefaults.sidebarWidth.key)
 
         let store = VaultStore(vault: canonicalRoot)
         store.start()
